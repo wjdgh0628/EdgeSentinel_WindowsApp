@@ -84,3 +84,15 @@ class EventRepository:
         except sqlite3.Error as exc:
             logger.error("DB update failed for %s: %s", event_id, exc)
             return False
+
+    def clear_snapshots(self, paths: List[str]) -> bool:
+        try:
+            with connect(self.db_path) as conn:
+                conn.executemany(
+                    "UPDATE events SET snapshot_path = NULL WHERE snapshot_path = ?",
+                    [(p,) for p in paths],
+                )
+            return True
+        except sqlite3.Error as exc:
+            logger.error("DB snapshot cleanup failed: %s", exc)
+            return False

@@ -1,0 +1,13 @@
+[Unit]
+Description=EdgeSentinel Recovery Manager
+After=mosquitto.service
+
+[Service]
+User=orangepi
+WorkingDirectory=/home/orangepi/EdgeSentinel
+ExecStart=/usr/bin/python3 recovery_manager/main.py --enable-kill
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

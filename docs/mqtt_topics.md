@@ -1,16 +1,16 @@
 # EdgeSentinel MQTT 토픽 규칙
 
-로컬 Mosquitto 브로커(`127.0.0.1:1883`)를 기본으로 사용하며, 기본 발행 QoS는 `1`입니다.  
+로컬 Mosquitto 브로커(`127.0.0.1:1883`)를 기본으로 사용합니다.  
 *(QoS 1은 브로커 전달 확인(PUBACK)을 지원하지만 중복 수신 가능성이 있으므로, 구독자는 `event_id`로 중복을 제거해야 합니다.)*
 
-| 토픽 | 용도 | 발행 주체 |
-| --- | --- | --- |
-| `edgesentinel/ai/detection` | 실시간 객체 탐지 결과 (0.5초 간격) | `ai_engine` |
-| `edgesentinel/ai/event` | 중복 억제된 단일 객체 이벤트 (PUBACK 확인 및 미발행분 재전송) | `event_manager` |
-| `edgesentinel/system/metrics` | CPU·메모리·디스크·온도 | `system_monitor` (3주차 예정) |
-| `edgesentinel/system/health` | 서비스 상태 | `system_monitor` (3주차 예정) |
-| `edgesentinel/system/recovery` | 복구 작업 기록 | `recovery_manager` (3주차 예정) |
-| `edgesentinel/gateway/status` | 게이트웨이 상태 | `iot_gateway` |
+| 토픽 | 주기 | QoS / retain | 발행 주체 |
+| --- | --- | --- | --- |
+| `edgesentinel/ai/detection` | 0.5초 간격 | 1 / 아니오 | `ai_engine` |
+| `edgesentinel/ai/event` | 이벤트 발생 시 | 1 / 아니오 (PUBACK 후 DB 갱신) | `event_manager` |
+| `edgesentinel/system/metrics` | 5초 | 0 / 아니오 | `system_monitor` |
+| `edgesentinel/system/health` | 5초 | 1 / **예 (retain)** | `system_monitor` |
+| `edgesentinel/system/recovery` | 복구 감지/실행 시 | 1 / 아니오 | `recovery_manager` |
+| `edgesentinel/gateway/status` | 추후 예정 | - | `iot_gateway` |
 
 ## 1. 실시간 탐지 JSON (`edgesentinel/ai/detection`)
 
@@ -32,8 +32,6 @@
 
 ## 2. 이벤트 JSON (`edgesentinel/ai/event`)
 
-`database/models.py`의 `Event.to_payload(device_id)`가 생성하는 형식입니다. 이벤트 1건은 객체 1개를 의미합니다.
-
 ```json
 {
   "schema_version": 1,
@@ -51,6 +49,45 @@
 }
 ```
 
-- `captured_at`: KST(`+09:00`) ISO-8601 밀리초 타임스탬프
-- `inference_ms`: `self._model(...)` 호출 전체 소요 시간(전처리 + DX-M1 NPU + 후처리 포함)
-- `snapshot_path`: 프로젝트 루트 기준 상대 경로 (저장 실패 시 `null`)
+## 3. 시스템 지표 JSON (`edgesentinel/system/metrics`)
+
+```json
+{
+  "timestamp": "2026-12-17T11:57:22+09:00",
+  "cpu_percent": 15.5,
+  "memory_percent": 15.8,
+  "disk_percent": 30.2,
+  "disk_free_mb": 39942,
+  "temperature_c": 42.538
+}
+```
+
+*(참고: `temperature_c`는 `/sys/class/thermal/thermal_zone*/temp` 중 SoC 최댓값이며 DX-M1 NPU 온도가 아닙니다.)*
+
+## 4. 서비스 상태 JSON (`edgesentinel/system/health`, retain=true)
+
+```json
+{
+  "timestamp": "2026-12-17T11:57:22+09:00",
+  "ai_engine": "ok",
+  "instance_id": "510bae842698"
+}
+```
+
+- `ai_engine` 상태: `ok` / `degraded` (루프는 동작하나 30초 이상 프레임 없음 또는 디스크 ≥ 90%) / `stalled` (루프 30초 이상 정지) / `unknown` (heartbeat 없음)
+- retain 메시지이므로 `system_monitor` 종료 후에도 남을 수 있습니다. 구독자는 `timestamp` 경과 시간을 확인해야 합니다.
+
+## 5. 복구 이벤트 JSON (`edgesentinel/system/recovery`)
+
+```json
+{
+  "service": "edgesentinel-ai.service",
+  "pid": 11653,
+  "instance_id": "d7885865cac7",
+  "reason": "loop_stalled",
+  "action": "kill_for_restart",
+  "time": 1797476351.6421902
+}
+```
+
+- `action`: `dry_run_would_kill` (Dry-run 모드) / `kill_for_restart` (`--enable-kill` 활성화 시 SIGKILL 전송) / `limit_reached` (10분 내 3회 재시작 한도 초과)

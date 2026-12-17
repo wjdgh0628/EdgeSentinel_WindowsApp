@@ -23,7 +23,9 @@ from event_manager.event_filter import EventFilter
 from event_manager.event_manager import EventManager
 from event_manager.publisher import EventPublisher
 from event_manager.snapshot_manager import SnapshotManager
+from event_manager.spool import EventSpool
 from iot_gateway.mqtt_client import MqttClient
+from system_monitor.health import new_instance_id, write_heartbeat
 
 KST = timezone(timedelta(hours=9))
 
@@ -224,6 +226,7 @@ def main() -> int:
         st_cfg.get("jpeg_quality", 90),
     )
     repo = EventRepository(PROJECT_ROOT / st_cfg.get("db_path", "data/edgesentinel.db"))
+    spool = EventSpool(PROJECT_ROOT / "data" / "spool")
     publisher: Optional[EventPublisher] = None
     if mqtt_client is not None:
         publisher = EventPublisher(
@@ -241,6 +244,10 @@ def main() -> int:
     last_resend_ts = 0.0
     npu_verified = False
     exit_code = 0
+    heartbeat_path = Path("/dev/shm/edgesentinel/heartbeat.json")
+    instance_id = new_instance_id()
+    last_frame = time.monotonic()
+    last_beat = 0.0
     start_ts = time.monotonic()
 
     try:
@@ -262,26 +269,39 @@ def main() -> int:
                 )
 
         logger.info(
-            "EdgeSentinel pipeline started (device_id=%s, model=%s, require_npu=%s, mqtt_enabled=%s)",
+            "EdgeSentinel pipeline started (device_id=%s, instance_id=%s, model=%s, require_npu=%s, mqtt_enabled=%s)",
             device_id,
+            instance_id,
             model_path,
             require_npu,
             mqtt_enabled,
         )
 
         while running:
-            if args.duration > 0 and (time.monotonic() - start_ts) >= args.duration:
+            now_mono = time.monotonic()
+            if args.duration > 0 and (now_mono - start_ts) >= args.duration:
                 logger.info("Reached requested duration (%.1fs); stopping.", args.duration)
                 break
+
+            if now_mono - last_beat >= 1.0:
+                try:
+                    write_heartbeat(heartbeat_path, frame_count, last_frame, instance_id)
+                except OSError as exc:
+                    logger.warning("Heartbeat write failed: %s", exc)
+                last_beat = now_mono
 
             if mqtt_client is not None and not mqtt_client.is_connected:
                 mqtt_client.ensure_connected(timeout=2.0)
 
             if publisher is not None:
                 publisher.poll()
-                if time.monotonic() - last_resend_ts >= float(ev_cfg.get("resend_interval_sec", 5.0)):
+                if now_mono - last_resend_ts >= float(ev_cfg.get("resend_interval_sec", 5.0)):
+                    spool.flush(repo)
                     publisher.resend_unpublished()
-                    last_resend_ts = time.monotonic()
+                    last_resend_ts = now_mono
+            elif now_mono - last_resend_ts >= float(ev_cfg.get("resend_interval_sec", 5.0)):
+                spool.flush(repo)
+                last_resend_ts = now_mono
 
             ok, frame = camera.read_frame()
             if not ok or frame is None:
@@ -296,6 +316,7 @@ def main() -> int:
                 continue
 
             frame_count += 1
+            last_frame = time.monotonic()
             total_infer_ms += detector.last_inference_ms
 
             if not npu_verified:
@@ -307,7 +328,8 @@ def main() -> int:
 
             for event in events.process(detections, detector.last_inference_ms):
                 event.snapshot_path = snapshots.save(frame, event.event_id, event.captured_at)
-                repo.save(event)
+                if not repo.save(event):
+                    spool.add(event)
                 if publisher is not None:
                     publisher.send(event)
 
@@ -345,6 +367,7 @@ def main() -> int:
         if publisher is not None:
             time.sleep(0.2)
             publisher.poll()
+        spool.flush(repo)
         elapsed = max(0.001, time.monotonic() - start_ts)
         avg_ms = (total_infer_ms / frame_count) if frame_count else 0.0
         logger.info(

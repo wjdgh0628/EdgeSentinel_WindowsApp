@@ -1,0 +1,17 @@
+[Unit]
+Description=EdgeSentinel AI Engine
+After=mosquitto.service
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+User=orangepi
+SupplementaryGroups=video
+WorkingDirectory=/home/orangepi/EdgeSentinel
+ExecStart=/usr/bin/python3 ai_engine/main.py --no-show
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=2
+
+[Install]
+WantedBy=multi-user.target
