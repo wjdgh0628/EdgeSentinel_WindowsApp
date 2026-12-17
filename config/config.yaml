@@ -1,0 +1,31 @@
+device_id: "orangepi-01"
+
+camera:
+  device_index: 0
+  width: 1280
+  height: 720
+  fourcc: "MJPG"
+  fps: 30
+  reconnect_interval_sec: 3.0
+  max_consecutive_failures: 10
+
+detector:
+  model_path: "/home/orangepi/workspace/Nov19/yolo11n_deepx_model"
+  conf_threshold: 0.4
+  target_classes: null
+
+mqtt:
+  host: "localhost"
+  port: 1883
+  client_id: "edgesentinel-ai-engine"
+  detection_topic: "edgesentinel/ai/detection"
+  publish_empty: false
+  min_publish_interval_sec: 0.5
+
+display:
+  show_window: false
+  window_name: "EdgeSentinel - DX-M1"
+
+logging:
+  level: "INFO"
+  file: "logs/edgesentinel.log"

@@ -1,0 +1,252 @@
+import argparse
+import logging
+import os
+import signal
+import sys
+import time
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+from typing import Any, Dict, List
+
+import cv2
+import yaml
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from ai_engine.camera import CameraManager
+from ai_engine.detector import Detection
+from ai_engine.npu_adapter import NpuDetector
+from iot_gateway.mqtt_client import MqttClient
+
+KST = timezone(timedelta(hours=9))
+
+
+def load_config(config_path: Path) -> Dict[str, Any]:
+    with config_path.open("r", encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+def setup_logging(log_cfg: Dict[str, Any]) -> logging.Logger:
+    level_name = str(log_cfg.get("level", "INFO")).upper()
+    level = getattr(logging, level_name, logging.INFO)
+    log_file = PROJECT_ROOT / log_cfg.get("file", "logs/edgesentinel.log")
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+
+    handlers: List[logging.Handler] = [
+        logging.StreamHandler(sys.stdout),
+        logging.FileHandler(log_file, encoding="utf-8"),
+    ]
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        handlers=handlers,
+        force=True,
+    )
+    return logging.getLogger("edgesentinel.main")
+
+
+def build_event_payload(
+    device_id: str,
+    detections: List[Detection],
+    inference_ms: float,
+) -> Dict[str, Any]:
+    classes = {d["class_name"] for d in detections}
+    if "person" in classes:
+        event_type = "person_detected"
+    elif detections:
+        event_type = "object_detected"
+    else:
+        event_type = "no_detection"
+
+    return {
+        "device_id": device_id,
+        "event_type": event_type,
+        "timestamp": datetime.now(KST).isoformat(timespec="seconds"),
+        "inference_ms": round(float(inference_ms), 2),
+        "detections": detections,
+    }
+
+
+def draw_detections(frame, detections: List[Detection]) -> None:
+    for det in detections:
+        x1, y1, x2, y2 = det["bbox"]
+        label = f"{det['class_name']} {det['confidence']:.2f}"
+        cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 220, 0), 2)
+        cv2.putText(
+            frame,
+            label,
+            (x1, max(20, y1 - 8)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.6,
+            (0, 220, 0),
+            2,
+        )
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="EdgeSentinel AI Engine (Camera -> DX-M1 YOLO -> MQTT)")
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=PROJECT_ROOT / "config" / "config.yaml",
+        help="Path to config.yaml",
+    )
+    parser.add_argument("--show", action="store_true", help="Show OpenCV display window")
+    parser.add_argument("--no-show", action="store_true", help="Disable OpenCV display window")
+    parser.add_argument("--duration", type=float, default=0.0, help="Run for N seconds then exit (0 = infinite)")
+    parser.add_argument("--conf", type=float, default=None, help="Override confidence threshold")
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    cfg = load_config(args.config)
+    logger = setup_logging(cfg.get("logging", {}))
+
+    device_id = cfg.get("device_id", "orangepi-01")
+    cam_cfg = cfg.get("camera", {})
+    det_cfg = cfg.get("detector", {})
+    mqtt_cfg = cfg.get("mqtt", {})
+    disp_cfg = cfg.get("display", {})
+
+    show_window = bool(disp_cfg.get("show_window", False))
+    if args.show:
+        show_window = True
+    if args.no_show:
+        show_window = False
+    if show_window and not os.environ.get("DISPLAY"):
+        logger.warning("DISPLAY is not set; disabling OpenCV window (headless mode).")
+        show_window = False
+
+    window_name = disp_cfg.get("window_name", "EdgeSentinel - DX-M1")
+    conf_threshold = args.conf if args.conf is not None else float(det_cfg.get("conf_threshold", 0.4))
+    detection_topic = mqtt_cfg.get("detection_topic", "edgesentinel/ai/detection")
+    publish_empty = bool(mqtt_cfg.get("publish_empty", False))
+    min_publish_interval = float(mqtt_cfg.get("min_publish_interval_sec", 0.5))
+
+    running = True
+
+    def _handle_signal(signum, frame) -> None:
+        nonlocal running
+        logger.info("Received signal %s; shutting down gracefully...", signum)
+        running = False
+
+    signal.signal(signal.SIGINT, _handle_signal)
+    signal.signal(signal.SIGTERM, _handle_signal)
+
+    camera = CameraManager(
+        device_index=cam_cfg.get("device_index", 0),
+        width=cam_cfg.get("width", 1280),
+        height=cam_cfg.get("height", 720),
+        fourcc=cam_cfg.get("fourcc", "MJPG"),
+        fps=cam_cfg.get("fps", 30),
+        reconnect_interval_sec=cam_cfg.get("reconnect_interval_sec", 3.0),
+        max_consecutive_failures=cam_cfg.get("max_consecutive_failures", 10),
+    )
+    detector = NpuDetector(
+        model_path=det_cfg.get("model_path", "/home/orangepi/workspace/Nov19/yolo11n_deepx_model"),
+        conf_threshold=conf_threshold,
+        target_classes=det_cfg.get("target_classes"),
+    )
+    mqtt_client = MqttClient(
+        host=mqtt_cfg.get("host", "localhost"),
+        port=mqtt_cfg.get("port", 1883),
+        client_id=mqtt_cfg.get("client_id", "edgesentinel-ai-engine"),
+    )
+
+    frame_count = 0
+    error_count = 0
+    published_count = 0
+    total_infer_ms = 0.0
+    last_publish_ts = 0.0
+    npu_logged = False
+    start_ts = time.monotonic()
+
+    try:
+        if not camera.open():
+            logger.error("Initial camera open failed; will retry in loop.")
+
+        if not mqtt_client.connect(timeout=5.0):
+            logger.warning("Initial MQTT connection failed; will retry publishing when broker is available.")
+
+        logger.info("EdgeSentinel pipeline started (device_id=%s, topic=%s)", device_id, detection_topic)
+
+        while running:
+            if args.duration > 0 and (time.monotonic() - start_ts) >= args.duration:
+                logger.info("Reached requested duration (%.1fs); stopping.", args.duration)
+                break
+
+            ok, frame = camera.read_frame()
+            if not ok or frame is None:
+                error_count += 1
+                continue
+
+            try:
+                detections = detector.detect(frame)
+            except Exception as exc:
+                error_count += 1
+                logger.exception("Inference error: %s", exc)
+                continue
+
+            frame_count += 1
+            total_infer_ms += detector.last_inference_ms
+
+            if not npu_logged:
+                backend_info = detector.get_backend_info()
+                logger.info("Backend verified: %s", backend_info)
+                npu_logged = True
+
+            now = time.monotonic()
+            should_publish = (bool(detections) or publish_empty) and (
+                (now - last_publish_ts) >= min_publish_interval
+            )
+            if should_publish:
+                payload = build_event_payload(device_id, detections, detector.last_inference_ms)
+                if mqtt_client.publish_json(detection_topic, payload):
+                    published_count += 1
+                    last_publish_ts = now
+                    if published_count <= 3 or published_count % 20 == 0:
+                        logger.info(
+                            "Published #%d (%s, %d objs, %.1fms)",
+                            published_count,
+                            payload["event_type"],
+                            len(detections),
+                            detector.last_inference_ms,
+                        )
+                else:
+                    error_count += 1
+
+            if show_window:
+                draw_detections(frame, detections)
+                cv2.imshow(window_name, frame)
+                if cv2.waitKey(1) & 0xFF == ord("q"):
+                    logger.info("Quit key pressed; stopping.")
+                    break
+
+    except KeyboardInterrupt:
+        logger.info("KeyboardInterrupt received; stopping.")
+    finally:
+        elapsed = max(0.001, time.monotonic() - start_ts)
+        avg_ms = (total_infer_ms / frame_count) if frame_count else 0.0
+        logger.info(
+            "Pipeline summary: elapsed=%.1fs, frames=%d (%.1f fps), avg_infer=%.2fms, published=%d, errors=%d",
+            elapsed,
+            frame_count,
+            frame_count / elapsed,
+            avg_ms,
+            published_count,
+            error_count,
+        )
+        camera.release()
+        detector.close()
+        mqtt_client.close()
+        if show_window:
+            cv2.destroyAllWindows()
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
