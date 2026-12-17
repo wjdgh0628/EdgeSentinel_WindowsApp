@@ -47,11 +47,15 @@ class EventPublisher:
             )
         self._acked_unmarked[event_id] = None
 
-    def poll(self) -> None:
+    def retry_unmarked(self) -> int:
+        marked = 0
         for event_id in list(self._acked_unmarked):
             if self.repo.mark_published(event_id):
                 del self._acked_unmarked[event_id]
+                marked += 1
+        return marked
 
+    def poll(self) -> None:
         for event_id, info in list(self._pending.items()):
             if info.is_published():
                 del self._pending[event_id]

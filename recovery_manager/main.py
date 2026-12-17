@@ -6,7 +6,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Optional, Set, Tuple
+from typing import Dict, Optional, Set, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -16,6 +16,7 @@ from recovery_manager.policy import RestartLimiter
 from system_monitor.health import evaluate, read_heartbeat
 
 SERVICE = "edgesentinel-ai.service"
+KILL_VERIFY_TIMEOUT_SEC = 30.0
 logger = logging.getLogger("edgesentinel.recovery")
 
 
@@ -55,12 +56,15 @@ def evaluate_recovery_step(
     last_instance_id: Optional[str],
     kill_fn=os.kill,
     wall_time: Optional[float] = None,
+    kill_times: Optional[Dict[str, float]] = None,
 ) -> Optional[str]:
     instance_id = hb.get("instance_id") if hb else None
 
     if instance_id and instance_id != last_instance_id:
         logger.info("Tracking new ai_engine instance (pid=%d, instance_id=%s)", pid, instance_id)
         reported.clear()
+        if kill_times is not None:
+            kill_times.clear()
         last_instance_id = instance_id
 
     if (
@@ -70,46 +74,60 @@ def evaluate_recovery_step(
         and instance_id
         and evaluate(hb, now_mono) == "stalled"
     ):
+        action: Optional[str] = None
+        should_kill = False
+
         if not enable_kill:
             action = "dry_run_would_kill"
-            should_kill = False
+        elif (instance_id, "kill_for_restart") in reported:
+            if (
+                kill_times is not None
+                and instance_id in kill_times
+                and (now_mono - kill_times[instance_id]) >= KILL_VERIFY_TIMEOUT_SEC
+            ):
+                action = "kill_failed"
+        elif (instance_id, "limit_reached") in reported:
+            action = None
         else:
             allowed = limiter.allow(now_mono)
             action = "kill_for_restart" if allowed else "limit_reached"
             should_kill = allowed
 
-        key = (instance_id, action)
-        if key not in reported:
-            reported.add(key)
-            if not enable_kill:
-                logger.warning(
-                    "[DRY-RUN] ai_engine stalled (pid=%d, instance_id=%s): auto-kill disabled",
-                    pid,
-                    instance_id,
+        if action is not None:
+            key = (instance_id, action)
+            if key not in reported:
+                reported.add(key)
+                if not enable_kill:
+                    logger.warning(
+                        "[DRY-RUN] ai_engine stalled (pid=%d, instance_id=%s): auto-kill disabled",
+                        pid,
+                        instance_id,
+                    )
+                else:
+                    logger.warning(
+                        "ai_engine stalled (pid=%d, instance_id=%s): %s",
+                        pid,
+                        instance_id,
+                        action,
+                    )
+                mqtt.publish_json(
+                    TOPICS["recovery"],
+                    {
+                        "service": SERVICE,
+                        "pid": pid,
+                        "instance_id": instance_id,
+                        "reason": "loop_stalled",
+                        "action": action,
+                        "time": time.time() if wall_time is None else wall_time,
+                    },
                 )
-            else:
-                logger.warning(
-                    "ai_engine stalled (pid=%d, instance_id=%s): %s",
-                    pid,
-                    instance_id,
-                    action,
-                )
-            mqtt.publish_json(
-                TOPICS["recovery"],
-                {
-                    "service": SERVICE,
-                    "pid": pid,
-                    "instance_id": instance_id,
-                    "reason": "loop_stalled",
-                    "action": action,
-                    "time": time.time() if wall_time is None else wall_time,
-                },
-            )
-            if should_kill:
-                try:
-                    kill_fn(pid, signal.SIGKILL)
-                except OSError as exc:
-                    logger.error("Kill failed: %s", exc)
+                if should_kill:
+                    if kill_times is not None:
+                        kill_times[instance_id] = now_mono
+                    try:
+                        kill_fn(pid, signal.SIGKILL)
+                    except OSError as exc:
+                        logger.error("Kill failed: %s", exc)
 
     return last_instance_id
 
@@ -123,6 +141,7 @@ def main() -> None:
     mqtt = MqttClient(client_id="edgesentinel-recovery")
     last_instance_id: Optional[str] = None
     reported: Set[Tuple[str, str]] = set()
+    kill_times: Dict[str, float] = {}
 
     while True:
         mqtt.ensure_connected()
@@ -137,6 +156,7 @@ def main() -> None:
             mqtt=mqtt,
             reported=reported,
             last_instance_id=last_instance_id,
+            kill_times=kill_times,
         )
         time.sleep(5.0)
 

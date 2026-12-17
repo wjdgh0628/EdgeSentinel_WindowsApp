@@ -132,8 +132,8 @@ class TestWeek3(unittest.TestCase):
         pub.resend_unpublished()
         self.assertEqual(mqtt.publish_tracked.call_count, 1)
 
-        # poll() retries mark_published and clears unpublished
-        pub.poll()
+        # retry_unmarked() retries mark_published and clears unpublished
+        self.assertEqual(pub.retry_unmarked(), 1)
         self.assertEqual(repo.unpublished(), [])
 
     def test_spool_quarantines_21_bad_files_and_flushes_valid_event(self):
@@ -212,6 +212,46 @@ class TestWeek3(unittest.TestCase):
         self.assertEqual(args[0], "edgesentinel/system/health")
         self.assertEqual(kwargs.get("qos"), 1)
         self.assertEqual(kwargs.get("retain"), True)
+
+    def test_recovery_same_instance_does_not_reconsume_limiter_and_reports_kill_failed(self):
+        from recovery_manager.main import evaluate_recovery_step
+
+        mqtt = MagicMock()
+        limiter = RestartLimiter(3, 600)
+        reported = set()
+        kill_times = {}
+        hb = {"pid": 1234, "instance_id": "inst-stuck", "phase": "running", "loop": 0.0, "frame": 0.0}
+        last_id = None
+        for t in range(40, 85, 5):
+            last_id = evaluate_recovery_step(
+                hb=hb,
+                pid=1234,
+                now_mono=float(t),
+                enable_kill=True,
+                limiter=limiter,
+                mqtt=mqtt,
+                reported=reported,
+                last_instance_id=last_id,
+                kill_fn=lambda pid, sig: None,
+                wall_time=float(t),
+                kill_times=kill_times,
+            )
+        actions = [call.args[1]["action"] for call in mqtt.publish_json.call_args_list]
+        self.assertEqual(len(limiter._history), 1)
+        self.assertEqual(actions, ["kill_for_restart", "kill_failed"])
+
+    def test_publisher_poll_does_not_retry_unmarked(self):
+        from event_manager.publisher import EventPublisher
+
+        repo = MagicMock()
+        repo.mark_published.return_value = False
+        mqtt = MagicMock()
+        pub = EventPublisher(mqtt, repo, "edgesentinel/ai/event", "orangepi-01")
+        for i in range(50):
+            pub._acked_unmarked[f"e-{i}"] = None
+        for _ in range(13):
+            pub.poll()
+        self.assertEqual(repo.mark_published.call_count, 0)
 
 if __name__ == "__main__":
     unittest.main()

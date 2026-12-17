@@ -302,6 +302,7 @@ def main() -> int:
                 publisher.poll()
                 if now_mono - last_resend_ts >= float(ev_cfg.get("resend_interval_sec", 5.0)):
                     spool.flush(repo)
+                    publisher.retry_unmarked()
                     publisher.resend_unpublished()
                     last_resend_ts = now_mono
             elif now_mono - last_resend_ts >= float(ev_cfg.get("resend_interval_sec", 5.0)):
