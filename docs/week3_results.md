@@ -52,3 +52,24 @@ python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_we
 | 5 | **2주차 재시험 (30분)** | 서비스 3종 중지 → `python3 ai_engine/main.py --duration 1800 --no-show` → 서비스 3종 재시작 | `13:00:15 ~ 13:30:29` | 단독 실행(`exit 0`) 후 서비스 3종 모두 `active` 복구 | `frames=24145 (13.4 fps)`, `avg_infer=60.51ms`, `created=29`, `suppressed=11811`, `snapshot/db/mqtt=29/0`, `--unpublished=0` (이전 146건 대비 감소, 장면 조건 상이) | **통과** |
 | 6 | **장시간 (2시간)** | - | - | - | - | **사용자 결정으로 생략** (30분 테스트까지만 진행) |
 | 7 | **재부팅 후 자동 시작** | `sudo reboot` (`14:10:25 KST`) → 재접속 후 `uptime -s`, `systemctl show`, `mosquitto_sub`, `/dev/video0`, DB/spool, `journalctl -b -u edgesentinel-recovery` 확인 | `14:10:25 ~ 14:12:41` (부팅 `14:12:08`) | 서비스 3종 모두 부팅 후 `+8초`(`14:12:16`) `active` (`ai PID 1555`, `instance_id=79cd57fbae72`), `/dev/video0` 인식 및 `frames: 71 → 122` (+3초), recovery 불필요 `kill_for_restart` 0건 | 첫 `health: ok` `14:12:34` (부팅 후 `+26초`, `monitor: online`, `ai_engine: ok`, `79cd57fbae72`); DB `658 → 659건`(재부팅 전 마지막 이벤트 `bc0a0cd6-c8cc-424f-a853-dcd590a4f7ea` 유지 + 부팅 후 1건 추가), 스냅샷 `658 → 659개`, 미발행 `0건`, spool `0개` | **통과** |
+
+## 5. 3주차 코드 미비점 4가지 보완 검증 (2026-12-17)
+
+1. **이벤트 대상 클래스 확대 (`26eca9c`):**
+   - `config/config.yaml`: `events.classes: ["person", "bicycle", "car"]`, `class_thresholds` (`person: 0.5`, `bicycle: 0.45`, `car: 0.45`) 적용
+   - 단위 테스트 2건 추가(`test_different_classes_same_bbox_are_suppressed_independently`, `test_per_class_confidence_thresholds`) 통과
+2. **100장 캘리브레이션 재양자화 (`9de484f`):**
+   - 50장 현장 시간대별 스냅샷 + COCO8 8장 + COCO128 42장 = 총 100장으로 `yolo26n_w3_deepx_model` 생성·배포 (SHA256 `8271d923...`)
+   - DX-M1 `coco128.yaml` 비교: `all mAP50` `0.609 → 0.620`, `all mAP50-95` `0.454` 유지, `person` 재현율 `0.673 → 0.687`, `yolo val` 추론 `59.3 ms → 56.6 ms` (`docs/model_card.md` 반영)
+3. **`system_monitor` 진단 범위 확장 (`5226509`):**
+   - `ai_engine`, `npu` (`/dev/dxrt0` + `dxcli -s`), `camera` (`/dev/video0` + sysfs + heartbeat 신선도), `disk`, `mqtt` 항목별 진단 발행 (`components`)
+   - `recovery_manager`는 `ai_engine` 루프 정지(`stalled`)일 때만 재시작 유지 (카메라/NPU/디스크/MQTT 장애는 `degraded`, 재시작 없음)
+   - 실기기 검증:
+     - 브로커 중지(`14:30:25`): `Health=degraded (ai=ok npu=ok camera=ok disk=30.4% mqtt=disconnected)`, `ai_engine` 재시작 없음(`PID 5594` 유지) → 브로커 재시작 후 `14:30:35` `ok` 복귀
+     - USB 카메라 분리(`14:31:31`): `status=degraded`, `components.camera={"status": "missing", "present": false}`, `PID 5594` 유지 → 재연결(`14:32:21`) `status=ok`, `NRestarts=0`
+4. **`edgesentinel/gateway/status` 토픽 구현 (`49f19b8`):**
+   - 전용 `MqttClient`로 `retain=True` + LWT(`{"status": "offline", "broker_connected": false}`) 발행 (`status`, `broker_connected`, `unpublished_count`, `spool_count`, `last_published_at`)
+   - 실기기 검증: `edgesentinel-monitor` `SIGKILL` 시 `health`와 `gateway/status` 모두 LWT `offline` 발행 후 자동 재시작으로 `online` 복귀 (`14:30:20`)
+5. **전체 단위 테스트 및 연속 동작 확인:**
+   - 단위 테스트 (`test_resilience`, `test_event_*`, `test_week3`): **36/36 통과 (`0.115s`)**
+   - 보완 직후 추가 30분 연속 실행: 직전 `13:00 ~ 13:30 KST` 30분 실행을 이미 완료해 **사용자 결정으로 생략** (보완 후 서비스 3종 기동 및 샘플 #0 `14:32:46 KST` `PID 5594`, `NRestarts=0`, `RSS 694.0 MB`, `frames=1418`, `unpublished=0`, `spool=0` 확인)
