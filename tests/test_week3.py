@@ -253,5 +253,50 @@ class TestWeek3(unittest.TestCase):
             pub.poll()
         self.assertEqual(repo.mark_published.call_count, 0)
 
+    def test_diagnostics_aggregate_health_does_not_trigger_stalled(self):
+        from system_monitor.diagnostics import aggregate_health
+
+        ok_npu = {"status": "ok"}
+        ok_cam = {"status": "ok"}
+        ok_mqtt = {"status": "ok"}
+        self.assertEqual(aggregate_health("ok", 40.0, ok_npu, ok_cam, ok_mqtt), "ok")
+        self.assertEqual(aggregate_health("ok", 40.0, {"status": "error"}, ok_cam, ok_mqtt), "degraded")
+        self.assertEqual(aggregate_health("ok", 40.0, ok_npu, {"status": "missing"}, ok_mqtt), "degraded")
+        self.assertEqual(aggregate_health("ok", 95.0, ok_npu, ok_cam, ok_mqtt), "degraded")
+        self.assertEqual(aggregate_health("ok", 40.0, ok_npu, ok_cam, {"status": "disconnected"}), "degraded")
+        self.assertEqual(aggregate_health("stalled", 40.0, ok_npu, ok_cam, ok_mqtt), "stalled")
+        self.assertEqual(aggregate_health("starting", 40.0, ok_npu, ok_cam, ok_mqtt), "starting")
+
+    def test_check_camera_and_npu_diagnostics(self):
+        import subprocess
+        from system_monitor.diagnostics import check_camera, check_npu
+
+        dev_root = self.root / "dev"
+        sysfs_root = self.root / "sysfs"
+        dev_root.mkdir()
+        (sysfs_root / "video0").mkdir(parents=True)
+        (sysfs_root / "video0" / "name").write_text("TEST CAM\n", encoding="utf-8")
+
+        # Missing /dev/video0
+        c_missing = check_camera(0, {"phase": "running", "frame": 100.0}, 105.0, dev_root=dev_root, sysfs_root=sysfs_root)
+        self.assertEqual(c_missing["status"], "missing")
+        self.assertFalse(c_missing["present"])
+
+        # Present /dev/video0 with fresh vs stale frame
+        (dev_root / "video0").write_text("", encoding="utf-8")
+        c_ok = check_camera(0, {"phase": "running", "frame": 100.0}, 105.0, dev_root=dev_root, sysfs_root=sysfs_root)
+        self.assertEqual(c_ok["status"], "ok")
+        self.assertEqual(c_ok["name"], "TEST CAM")
+        c_stale = check_camera(0, {"phase": "running", "frame": 50.0}, 105.0, dev_root=dev_root, sysfs_root=sysfs_root)
+        self.assertEqual(c_stale["status"], "degraded")
+
+        # NPU device present + CLI ok vs CLI fail
+        fake_npu = self.root / "dxrt0"
+        fake_npu.write_text("", encoding="utf-8")
+        ok_proc = subprocess.CompletedProcess(["dxcli", "-s"], 0, stdout="* Device 0: M1\n", stderr="")
+        bad_proc = subprocess.CompletedProcess(["dxcli", "-s"], 1, stdout="", stderr="err")
+        self.assertEqual(check_npu(fake_npu, cli_runner=lambda cmd: ok_proc)["status"], "ok")
+        self.assertEqual(check_npu(fake_npu, cli_runner=lambda cmd: bad_proc)["status"], "error")
+
 if __name__ == "__main__":
     unittest.main()

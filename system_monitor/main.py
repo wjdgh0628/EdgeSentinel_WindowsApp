@@ -9,6 +9,7 @@ sys.path.insert(0, str(ROOT))
 
 from database.event_repository import EventRepository
 from iot_gateway.mqtt_client import MqttClient, TOPICS
+from system_monitor.diagnostics import aggregate_health, check_camera, check_mqtt, check_npu
 from system_monitor.health import evaluate, read_heartbeat
 from system_monitor.metrics import collect, read_cpu_times
 from system_monitor.retention import cleanup_snapshots
@@ -29,28 +30,54 @@ def main() -> None:
     while True:
         time.sleep(5.0)
         mqtt.ensure_connected()
+        now_mono = time.monotonic()
         metrics, prev = collect(prev, ROOT)
         stamp = datetime.now(KST).isoformat(timespec="seconds")
         hb = read_heartbeat(heartbeat)
-        status = evaluate(hb, time.monotonic())
-        if status == "ok" and metrics["disk_percent"] >= 90:
-            status = "degraded"
+        ai_status = evaluate(hb, now_mono)
+        npu_diag = check_npu()
+        cam_diag = check_camera(device_index=0, hb=hb, now=now_mono)
+        mqtt_diag = check_mqtt(mqtt)
+        overall = aggregate_health(ai_status, metrics["disk_percent"], npu_diag, cam_diag, mqtt_diag)
+
+        if overall != "ok":
+            logging.warning(
+                "Health=%s (ai=%s npu=%s camera=%s disk=%.1f%% mqtt=%s)",
+                overall,
+                ai_status,
+                npu_diag["status"],
+                cam_diag["status"],
+                metrics["disk_percent"],
+                mqtt_diag["status"],
+            )
+
         mqtt.publish_json(TOPICS["metrics"], {"timestamp": stamp, **metrics}, qos=0)
         mqtt.publish_json(
             TOPICS["health"],
             {
                 "timestamp": stamp,
                 "monitor": "online",
-                "ai_engine": status,
+                "status": overall,
+                "ai_engine": overall,
                 "instance_id": hb.get("instance_id") if hb else None,
+                "components": {
+                    "ai_engine": ai_status,
+                    "npu": npu_diag,
+                    "camera": cam_diag,
+                    "disk": {
+                        "status": "degraded" if metrics["disk_percent"] >= 90 else "ok",
+                        "percent": metrics["disk_percent"],
+                    },
+                    "mqtt": mqtt_diag,
+                },
             },
             retain=True,
         )
-        if time.monotonic() >= next_cleanup:
+        if now_mono >= next_cleanup:
             removed = cleanup_snapshots(ROOT, "data/events", max_age_days=7, max_total_mb=2000, repo=repo)
             if removed:
                 logging.info("Removed %d old snapshots", len(removed))
-            next_cleanup = time.monotonic() + 600
+            next_cleanup = now_mono + 600
 
 
 if __name__ == "__main__":
