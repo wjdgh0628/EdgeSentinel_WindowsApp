@@ -10,7 +10,8 @@ USB Camera (/dev/video0, MJPG 1280x720 @ 30fps)
          │       ├──> system_monitor   -> edgesentinel/system/metrics, edgesentinel/system/health
          │       │                        + 스냅샷 보존 정리 (DB NULL 선갱신 -> 파일 삭제)
          │       └──> recovery_manager -> edgesentinel/system/recovery (stalled 감지 -> SIGKILL -> systemd 재시작)
-         └──> MQTT: edgesentinel/ai/detection, edgesentinel/ai/event (QoS 1 PUBACK)
+         ├──> MQTT (로컬): edgesentinel/ai/detection, edgesentinel/ai/event (QoS 1 PUBACK)
+         └──> edgesentinel-gateway (UplinkBridge) -> 상위 MQTT: edgesentinel/{device_id}/ai/event (DB outbox store-and-forward)
 ```
 
 ---
@@ -36,11 +37,11 @@ EdgeSentinel/
 ├── database/              # models.py, db.py, event_repository.py
 ├── system_monitor/        # metrics.py, health.py, diagnostics.py, retention.py, main.py
 ├── recovery_manager/      # policy.py, main.py
-├── iot_gateway/           # mqtt_client.py, status.py
-├── deploy/                # edgesentinel-{ai,monitor,recovery}.service
+├── iot_gateway/           # mqtt_client.py, status.py, uplink.py, main.py
+├── deploy/                # edgesentinel-{ai,monitor,recovery,gateway}.service
 ├── config/config.yaml     # 단일 설정 파일
 ├── scripts/               # init_db, inspect_events, collect_calib, verify_npu_detector, verify_mqtt
-├── tests/                 # 단위 테스트(45개) + 실기기 통합 테스트(2개)
+├── tests/                 # 단위 테스트(53개) + 실기기 통합 테스트(2개)
 ├── docs/                  # mqtt_topics.md, model_card.md, week2_results.md, week3_results.md, week4_results.md
 └── requirements.txt
 ```
@@ -51,10 +52,10 @@ EdgeSentinel/
 # 서비스 파일 설치 및 자동 시작 등록
 sudo cp deploy/*.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now edgesentinel-ai edgesentinel-monitor edgesentinel-recovery
+sudo systemctl enable --now edgesentinel-ai edgesentinel-monitor edgesentinel-recovery edgesentinel-gateway
 
 # 상태 및 로그 확인
-systemctl status edgesentinel-ai edgesentinel-monitor edgesentinel-recovery
+systemctl status edgesentinel-ai edgesentinel-monitor edgesentinel-recovery edgesentinel-gateway
 journalctl -u edgesentinel-ai -f
 
 # 시스템 지표·상태·복구 이벤트 구독
@@ -66,10 +67,21 @@ sudo systemctl reset-failed edgesentinel-ai && sudo systemctl start edgesentinel
 
 *(참고: 수동으로 `python3 ai_engine/main.py`를 실행할 때는 카메라 충돌 방지를 위해 먼저 `sudo systemctl stop edgesentinel-ai`로 서비스를 중지하세요.)*
 
+### 업링크 인증 환경변수 (`/etc/edgesentinel/uplink.env`)
+
+`config/config.yaml`에는 비밀번호를 평문으로 적지 않고 `password_env` 이름만 지정합니다. 상위 브로커 인증이 필요하면 아래 파일을 생성해 권한을 제한하세요:
+
+```bash
+sudo mkdir -p /etc/edgesentinel
+echo 'EDGESENTINEL_UPLINK_PASSWORD=your-secret' | sudo tee /etc/edgesentinel/uplink.env >/dev/null
+sudo chmod 600 /etc/edgesentinel/uplink.env
+sudo systemctl restart edgesentinel-gateway
+```
+
 ## 4. 테스트 실행
 
 ```bash
-# 단위 테스트 (Mock 기반 — 45/45 통과)
+# 단위 테스트 (Mock 기반 — 53/53 통과)
 python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py -v
 
 # 실기기 통합 테스트 (서비스 중지 상태에서 실행)

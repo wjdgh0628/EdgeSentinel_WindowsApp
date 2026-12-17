@@ -125,12 +125,16 @@
 
 ```json
 {
-  "timestamp": "2026-12-17T14:46:15+09:00",
+  "timestamp": "2026-12-17T15:12:20+09:00",
   "status": "online",
   "broker_connected": true,
   "unpublished_count": 0,
   "spool_count": 0,
-  "last_published_at": "2026-12-17T14:46:12+09:00"
+  "last_published_at": "2026-12-17T15:12:09+09:00",
+  "uplink_enabled": true,
+  "uplink_connected": true,
+  "uplink_backlog": 0,
+  "last_uplinked_at": "2026-12-17T15:12:20+09:00"
 }
 ```
 
@@ -144,3 +148,10 @@
 ```
 
 - `last_published_at`: SQLite `CURRENT_TIMESTAMP`(UTC)를 KST ISO 8601(`+09:00`)로 변환해 발행합니다.
+
+## 7. 상위 업링크 토픽 (`edgesentinel/{device_id}/ai/event`, QoS 1)
+
+- 로컬 SQLite(`uplink_forwarded_at IS NULL`)에서 읽은 이벤트를 `iot_gateway/main.py` (`UplinkBridge`)가 상위 MQTT 브로커로 전송합니다.
+- 토픽 매핑: `edgesentinel/{device_id}/ai/event` (예: `edgesentinel/orangepi-01/ai/event`)
+- 페이로드: 2절 `edgesentinel/ai/event` JSON과 동일 (`event_id`, `source` 포함)
+- **중복 처리 전제:** QoS 1 및 `ack_timeout_sec` 재전송으로 동일 이벤트가 재전송될 수 있으므로 **상위 시스템에서 `event_id` 기준 멱등 처리(중복 제거)를 전제**합니다.

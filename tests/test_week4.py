@@ -111,5 +111,224 @@ class TestWeek4Day1Migration(unittest.TestCase):
         self.assertEqual(payload["schema_version"], 1)
 
 
+    def test_safe_add_column_ignores_duplicate_column_name(self):
+        from database.db import _safe_add_column
+
+        init_db(self.db_path)
+        with connect(self.db_path) as conn:
+            # Column already exists — must not raise
+            _safe_add_column(conn, "ALTER TABLE events ADD COLUMN source TEXT NOT NULL DEFAULT 'camera'")
+            _safe_add_column(conn, "ALTER TABLE events ADD COLUMN uplink_forwarded_at TEXT")
+
+    def test_uplink_topic_format(self):
+        from unittest.mock import MagicMock
+        from iot_gateway.uplink import UplinkBridge
+
+        repo = EventRepository(self.db_path)
+        bridge = UplinkBridge(MagicMock(), repo, "edgesentinel/{device_id}", "orangepi-01")
+        self.assertEqual(bridge.topic, "edgesentinel/orangepi-01/ai/event")
+
+    def test_uplink_marks_only_after_puback(self):
+        from unittest.mock import MagicMock
+        from iot_gateway.uplink import UplinkBridge
+
+        repo = EventRepository(self.db_path)
+        repo.save(make_event("e1", "2026-12-17T10:00:01+09:00"))
+
+        mqtt = MagicMock()
+        mqtt.is_connected = True
+        info = MagicMock()
+        info.is_published.return_value = False
+        mqtt.publish_tracked.return_value = info
+
+        bridge = UplinkBridge(mqtt, repo, "edgesentinel/{device_id}", "orangepi-01")
+        bridge.step()
+        self.assertEqual(bridge.sent_count, 1)
+        self.assertEqual(len(repo.pending_uplink()), 1)
+
+        # Still pending — must NOT re-send while in _pending
+        bridge.step()
+        self.assertEqual(mqtt.publish_tracked.call_count, 1)
+
+        # PUBACK arrives
+        info.is_published.return_value = True
+        bridge.step()
+        self.assertEqual(bridge.confirmed_count, 1)
+        self.assertEqual(repo.pending_uplink(), [])
+
+    def test_uplink_skips_when_disconnected_then_sends_in_order(self):
+        from unittest.mock import MagicMock
+        from iot_gateway.uplink import UplinkBridge
+
+        repo = EventRepository(self.db_path)
+        repo.save(make_event("e2", "2026-12-17T10:00:02+09:00"))
+        repo.save(make_event("e1", "2026-12-17T10:00:01+09:00"))
+
+        mqtt = MagicMock()
+        mqtt.is_connected = False
+        sent_ids = []
+
+        def fake_pub(topic, payload):
+            sent_ids.append(payload["event_id"])
+            info = MagicMock()
+            info.is_published.return_value = True
+            return info
+
+        mqtt.publish_tracked.side_effect = fake_pub
+        bridge = UplinkBridge(mqtt, repo, "edgesentinel/{device_id}", "orangepi-01")
+
+        bridge.step()
+        self.assertEqual(sent_ids, [])
+        mqtt.ensure_connected.assert_called_once()
+
+        mqtt.is_connected = True
+        bridge.step()
+        self.assertEqual(sent_ids, ["e1", "e2"])
+
+    def test_uplink_ack_timeout_resends_and_increments_timeout_count(self):
+        from unittest.mock import MagicMock
+        from iot_gateway.uplink import UplinkBridge
+
+        repo = EventRepository(self.db_path)
+        repo.save(make_event("e1", "2026-12-17T10:00:01+09:00"))
+
+        now = 0.0
+        mqtt = MagicMock()
+        mqtt.is_connected = True
+        info1 = MagicMock()
+        info1.is_published.return_value = False
+        info2 = MagicMock()
+        info2.is_published.return_value = True
+        mqtt.publish_tracked.side_effect = [info1, info2]
+
+        bridge = UplinkBridge(
+            mqtt, repo, "edgesentinel/{device_id}", "orangepi-01", ack_timeout_sec=30.0, clock=lambda: now
+        )
+        bridge.step()
+        self.assertEqual(bridge.sent_count, 1)
+
+        now = 29.0
+        bridge.step()
+        self.assertEqual(bridge.timeout_count, 0)
+        self.assertEqual(bridge.sent_count, 1)
+
+        now = 30.0
+        bridge.step()
+        self.assertEqual(bridge.timeout_count, 1)
+        self.assertEqual(bridge.sent_count, 2)
+
+        bridge.poll()
+        self.assertEqual(bridge.confirmed_count, 1)
+        self.assertEqual(repo.pending_uplink(), [])
+
+    def test_uplink_retries_mark_uplinked_on_next_step_after_db_failure(self):
+        from unittest.mock import MagicMock
+        from iot_gateway.uplink import UplinkBridge
+
+        repo = EventRepository(self.db_path)
+        ev = make_event("e1", "2026-12-17T10:00:01+09:00")
+        repo.save(ev)
+
+        orig_mark = repo.mark_uplinked
+        calls = {"n": 0}
+
+        def flaky_mark(eid):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return False
+            return orig_mark(eid)
+
+        repo.mark_uplinked = flaky_mark
+
+        mqtt = MagicMock()
+        mqtt.is_connected = True
+        info = MagicMock()
+        info.is_published.return_value = True
+        mqtt.publish_tracked.return_value = info
+
+        bridge = UplinkBridge(mqtt, repo, "edgesentinel/{device_id}", "orangepi-01")
+        bridge.step()  # sends
+        bridge.step()  # PUBACK -> mark_uplinked fails -> stored in _acked_unmarked; must NOT resend
+        self.assertEqual(mqtt.publish_tracked.call_count, 1)
+        self.assertEqual(len(repo.pending_uplink()), 1)
+
+        bridge.step()  # retries mark_uplinked -> succeeds
+        self.assertEqual(mqtt.publish_tracked.call_count, 1)
+        self.assertEqual(repo.pending_uplink(), [])
+
+    def test_uplink_rate_limit_max_per_sec(self):
+        from unittest.mock import MagicMock
+        from iot_gateway.uplink import UplinkBridge
+
+        repo = EventRepository(self.db_path)
+        for i in range(5):
+            repo.save(make_event(f"e{i}", f"2026-12-17T10:00:0{i}+09:00"))
+
+        now = 0.0
+        mqtt = MagicMock()
+        mqtt.is_connected = True
+        info = MagicMock()
+        info.is_published.return_value = True
+        mqtt.publish_tracked.return_value = info
+
+        bridge = UplinkBridge(
+            mqtt, repo, "edgesentinel/{device_id}", "orangepi-01", batch_size=20, max_per_sec=2, clock=lambda: now
+        )
+        bridge.step()
+        self.assertEqual(bridge.sent_count, 2)
+
+        now = 0.5  # +1 token
+        bridge.step()
+        self.assertEqual(bridge.sent_count, 3)
+
+        now = 1.5  # +2 tokens -> remaining 2 sent
+        bridge.step()
+        self.assertEqual(bridge.sent_count, 5)
+
+    def test_build_gateway_status_uplink_missing_stale_and_fresh(self):
+        from datetime import datetime, timedelta, timezone
+        from iot_gateway.status import build_gateway_status
+
+        KST = timezone(timedelta(hours=9))
+        repo = EventRepository(self.db_path)
+        repo.save(make_event("e1", "2026-12-17T10:00:01+09:00"))
+        spool_dir = self.root / "spool"
+        shm_path = self.root / "uplink.json"
+        now_dt = datetime(2026, 12, 17, 15, 0, 0, tzinfo=KST)
+
+        # 1. Missing uplink.json
+        s_miss = build_gateway_status(repo, spool_dir, True, now_dt.isoformat(), uplink_shm_path=shm_path, now_dt=now_dt)
+        self.assertFalse(s_miss["uplink_enabled"])
+        self.assertFalse(s_miss["uplink_connected"])
+        self.assertEqual(s_miss["uplink_backlog"], 1)
+
+        # 2. Stale uplink.json (> 30s old)
+        stale_ts = (now_dt - timedelta(seconds=45)).isoformat()
+        shm_path.write_text(
+            json.dumps({"timestamp": stale_ts, "uplink_enabled": True, "uplink_connected": True, "uplink_backlog": 0}),
+            encoding="utf-8",
+        )
+        s_stale = build_gateway_status(repo, spool_dir, True, now_dt.isoformat(), uplink_shm_path=shm_path, now_dt=now_dt)
+        self.assertFalse(s_stale["uplink_connected"])
+        self.assertEqual(s_stale["uplink_backlog"], 1)
+
+        # 3. Fresh uplink.json
+        fresh_ts = (now_dt - timedelta(seconds=5)).isoformat()
+        shm_path.write_text(
+            json.dumps({
+                "timestamp": fresh_ts,
+                "uplink_enabled": True,
+                "uplink_connected": True,
+                "uplink_backlog": 1,
+                "last_uplinked_at": "2026-12-17T14:59:50+09:00",
+            }),
+            encoding="utf-8",
+        )
+        s_ok = build_gateway_status(repo, spool_dir, True, now_dt.isoformat(), uplink_shm_path=shm_path, now_dt=now_dt)
+        self.assertTrue(s_ok["uplink_enabled"])
+        self.assertTrue(s_ok["uplink_connected"])
+        self.assertEqual(s_ok["uplink_backlog"], 1)
+        self.assertEqual(s_ok["last_uplinked_at"], "2026-12-17T14:59:50+09:00")
+
 if __name__ == "__main__":
     unittest.main()

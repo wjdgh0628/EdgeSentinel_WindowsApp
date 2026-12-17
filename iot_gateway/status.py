@@ -1,8 +1,10 @@
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 KST = timezone(timedelta(hours=9))
+DEFAULT_UPLINK_SHM_PATH = Path("/dev/shm/edgesentinel/uplink.json")
 
 GATEWAY_WILL_PAYLOAD: Dict[str, Any] = {
     "status": "offline",
@@ -33,13 +35,54 @@ def count_spool_files(spool_dir: Path) -> int:
         return 0
 
 
+def read_uplink_status(
+    uplink_shm_path: Path = DEFAULT_UPLINK_SHM_PATH,
+    now_dt: Optional[datetime] = None,
+    stale_sec: float = 30.0,
+) -> Optional[Dict[str, Any]]:
+    try:
+        data = json.loads(Path(uplink_shm_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    ts_str = data.get("timestamp")
+    if not ts_str:
+        return None
+    try:
+        ts_dt = datetime.fromisoformat(ts_str)
+    except ValueError:
+        return None
+    ref = now_dt if now_dt is not None else datetime.now(KST)
+    if ts_dt.tzinfo is None:
+        ts_dt = ts_dt.replace(tzinfo=KST)
+    if (ref - ts_dt).total_seconds() > stale_sec:
+        return None
+    return data
+
+
 def build_gateway_status(
     repo,
     spool_dir: Path,
     broker_connected: bool,
     timestamp: str,
+    uplink_shm_path: Path = DEFAULT_UPLINK_SHM_PATH,
+    now_dt: Optional[datetime] = None,
+    stale_sec: float = 30.0,
 ) -> Dict[str, Any]:
     stats = repo.publish_stats()
+    up_stats = repo.uplink_stats()
+    up_shm = read_uplink_status(uplink_shm_path, now_dt=now_dt, stale_sec=stale_sec)
+
+    if up_shm is not None:
+        uplink_enabled = bool(up_shm.get("uplink_enabled", False))
+        uplink_connected = bool(up_shm.get("uplink_connected", False)) if uplink_enabled else False
+        uplink_backlog = up_shm.get("uplink_backlog", up_stats["uplink_backlog"])
+        last_uplinked_at = up_shm.get("last_uplinked_at", up_stats["last_uplinked_at"])
+    else:
+        uplink_enabled = False
+        uplink_connected = False
+        uplink_backlog = up_stats["uplink_backlog"]
+        last_uplinked_at = up_stats["last_uplinked_at"]
+
     return {
         "timestamp": timestamp,
         "status": "online",
@@ -47,4 +90,8 @@ def build_gateway_status(
         "unpublished_count": stats["unpublished_count"],
         "spool_count": count_spool_files(spool_dir),
         "last_published_at": utc_sqlite_to_kst_iso(stats["last_published_at"]),
+        "uplink_enabled": uplink_enabled,
+        "uplink_connected": uplink_connected,
+        "uplink_backlog": uplink_backlog,
+        "last_uplinked_at": last_uplinked_at,
     }

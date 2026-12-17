@@ -56,3 +56,18 @@ display:
 logging:
   level: "INFO"
   file: "logs/edgesentinel.log"
+
+uplink:
+  enabled: false
+  host: "192.168.0.10"
+  port: 1883
+  client_id: "edgesentinel-uplink-orangepi-01"
+  topic_prefix: "edgesentinel/{device_id}"
+  batch_size: 20
+  max_per_sec: 10
+  ack_timeout_sec: 30
+  poll_interval_sec: 1.0
+  username: null
+  password_env: "EDGESENTINEL_UPLINK_PASSWORD"
+  tls: false
+  ca_certs: null

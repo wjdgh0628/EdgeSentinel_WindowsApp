@@ -31,6 +31,12 @@ class MqttClient:
         connect_max_retries: int = 0,
         qos: int = 1,
         will: Optional[Tuple[str, Dict[str, Any]]] = None,
+        clean_session: bool = True,
+        username: Optional[str] = None,
+        password: Optional[str] = None,
+        tls: bool = False,
+        ca_certs: Optional[str] = None,
+        max_inflight: Optional[int] = None,
     ) -> None:
         self.host = host
         self.port = int(port)
@@ -46,7 +52,13 @@ class MqttClient:
         self._last_attempt_ts = 0.0
         self.connect_attempts = 0
 
-        self._client = mqtt.Client(client_id=self.client_id)
+        self._client = mqtt.Client(client_id=self.client_id, clean_session=clean_session)
+        if username is not None:
+            self._client.username_pw_set(username, password)
+        if tls:
+            self._client.tls_set(ca_certs=ca_certs)
+        if max_inflight is not None:
+            self._client.max_inflight_messages_set(int(max_inflight))
         self._client.on_connect = self._on_connect
         self._client.on_disconnect = self._on_disconnect
         self._client.on_subscribe = self._on_subscribe

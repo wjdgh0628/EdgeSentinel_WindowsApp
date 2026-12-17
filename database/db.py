@@ -47,12 +47,20 @@ def connect(db_path: Path, timeout: float = 5.0) -> Iterator[sqlite3.Connection]
         conn.close()
 
 
+def _safe_add_column(conn: sqlite3.Connection, sql: str) -> None:
+    try:
+        conn.execute(sql)
+    except sqlite3.OperationalError as exc:
+        if "duplicate column name" not in str(exc).lower():
+            raise
+
+
 def migrate(conn: sqlite3.Connection) -> None:
     cols = {row[1] for row in conn.execute("PRAGMA table_info(events)").fetchall()}
     if "uplink_forwarded_at" not in cols:
-        conn.execute("ALTER TABLE events ADD COLUMN uplink_forwarded_at TEXT")
+        _safe_add_column(conn, "ALTER TABLE events ADD COLUMN uplink_forwarded_at TEXT")
     if "source" not in cols:
-        conn.execute("ALTER TABLE events ADD COLUMN source TEXT NOT NULL DEFAULT 'camera'")
+        _safe_add_column(conn, "ALTER TABLE events ADD COLUMN source TEXT NOT NULL DEFAULT 'camera'")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_events_uplink ON events(uplink_forwarded_at, captured_at)"
     )
