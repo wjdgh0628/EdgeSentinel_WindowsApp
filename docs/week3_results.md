@@ -37,3 +37,17 @@ python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_we
 | 루프 정지 (`--enable-kill` 활성화) | `--enable-kill` 적용·재시작 후 `SIGSTOP` 전송 | **통과** — `kill_for_restart` 발행 및 `SIGKILL` 전송 → systemd 자동 재시작 → `PID 11789 (7f75450ef4fb)` |
 | 재시작 횟수 제한 (`limit_reached`) | 단위 테스트(`test_restart_limit`) 검증 | **단위 테스트 통과** *(실기기 4회 연속 정지 시험은 미실행)* |
 | USB 카메라 물리 분리 / `sudo reboot` / 2시간 연속 실행 | - | **미실행** (현장 물리 작업 및 장시간 실행 필요) |
+
+## 4. 수정 사항 실기기 검증 (커밋 `8d1b5cc`, 2026-12-17)
+
+사전 준비: `git log -1` (`8d1b5cc`) 확인 → `deploy/*.service` 반영 및 `daemon-reload` → 서비스 3종(`edgesentinel-ai`, `edgesentinel-monitor`, `edgesentinel-recovery`) 모두 `active` 확인 → `/tmp/mqtt_w3.log` 구독 기록.
+
+| 번호 | 시험 항목 | 실행 명령 | 시작 ~ 종료 (KST) | PID / `instance_id` 변화 | 관찰된 MQTT 메시지 (요약) | 판정 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | **시작 중 정지** | `sudo systemctl restart edgesentinel-ai` → 2초 뒤 `SIGSTOP` *(2초 시점은 `import ultralytics` 중이라 이전 PID `15961` 잔존)* → `phase="starting"` 기록 직후(~2.3초) `SIGSTOP` 재시도 | `12:46:12 ~ 12:48:35` | `PID 16065 (6a9fe8a5a275)` → ~124초 뒤 재시작 → `PID 16300 (ebe6f5cc7793)` | `health`: `{"monitor": "online", "ai_engine": "starting", "instance_id": "6a9fe8a5a275"}` → `recovery`: `{"action": "kill_for_restart", "pid": 16065, "instance_id": "6a9fe8a5a275"}` → `health`: `{"ai_engine": "ok", "instance_id": "ebe6f5cc7793"}` | **통과** *(참고: `sleep 2`는 `import ultralytics` 완료 전)* |
+| 2 | **monitor 종료 (LWT)** | `sudo systemctl kill -s SIGKILL edgesentinel-monitor` → `mosquitto_sub -t edgesentinel/system/health -C 1 -v` | `12:48:35 ~ 12:48:48` | `ai_engine` 변동 없음 (`PID 16300`, `ebe6f5cc7793`), `monitor` 자동 재시작 | 직후 retain: `{"monitor": "offline", "ai_engine": "unknown"}` → 복구 후: `{"monitor": "online", "ai_engine": "ok", "instance_id": "ebe6f5cc7793"}` | **통과** |
+| 3 | **재시작 한도 (4회)** | `reset-failed` 후 10분 내 running 상태에서 `SIGSTOP` 4회 반복 → 4회차 15초 중복 체크 → `SIGCONT` 해제 → `edgesentinel-recovery` 재시작 | `12:54:58 ~ 12:58:13` | `17269 (1487f780b3e2)` → `17555 (0d8b1fac681d)` → `17668 (8717db52efec)` → `17772 (46ce90320a21)` (4회차 유지) | 1~3회차 `kill_for_restart`, 4회차 `limit_reached` **1회만 발행**(15초간 `NO_DUPLICATE`), `SIGCONT` 후 `health: ok` *(참고: 직전 연속 실행에서는 시험 1 재시작과 합산되어 systemd `StartLimitBurst=5`가 먼저 작동함)* | **통과** |
+| 4 | **카메라 분리·재연결** | 사용자 USB 카메라 분리 → 30초 이상 관찰 → USB 카메라 재연결 | `12:58:51 ~ 12:59:54` | 재시작 없음 (`PID 17772`, `46ce90320a21` 유지, `frames: 531 → 707`) | 분리 후 `/dev/video0` 제거, `12:59:17` `health: degraded` → 재연결 후 `/dev/video0` 번호 동일 복구, `12:59:52` `health: ok` | **통과** |
+| 5 | **2주차 재시험 (30분)** | 서비스 3종 중지 → `python3 ai_engine/main.py --duration 1800 --no-show` → 서비스 3종 재시작 | `13:00:15 ~ 13:30:29` | 단독 실행(`exit 0`) 후 서비스 3종 모두 `active` 복구 | `frames=24145 (13.4 fps)`, `avg_infer=60.51ms`, `created=29`, `suppressed=11811`, `snapshot/db/mqtt=29/0`, `--unpublished=0` (이전 146건 대비 감소, 장면 조건 상이) | **통과** |
+| 6 | **장시간 (2시간)** | - | - | - | - | **미실행** (사용자 요청으로 30분 테스트까지만 진행) |
+| 7 | **재부팅 후 자동 시작** | - | - | - | - | **미실행** (문서 커밋 완료 후 사용자 재부팅 확인 대기) |
