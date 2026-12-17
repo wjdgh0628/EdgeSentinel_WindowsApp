@@ -1,6 +1,7 @@
 # EdgeSentinel MQTT 토픽 규칙
 
-로컬 Mosquitto 브로커(`localhost:1883`)를 기본으로 사용합니다.
+로컬 Mosquitto 브로커(`127.0.0.1:1883`)를 기본으로 사용하며, 기본 발행 QoS는 `1`입니다.  
+*(QoS 1은 중복 전달 가능성이 있으므로 2주차 Event Manager에서 `event_id` 기반 중복 제거를 적용할 예정입니다.)*
 
 | 토픽 | 용도 | 발행 주체 |
 | --- | --- | --- |
@@ -13,17 +14,24 @@
 
 ## 탐지 이벤트 JSON 형식 (`edgesentinel/ai/detection`)
 
+실제 `ai_engine/main.py`의 `build_event_payload()`가 생성하는 필드와 일치합니다.
+
 ```json
 {
   "device_id": "orangepi-01",
   "event_type": "person_detected",
-  "timestamp": "2026-12-16T10:00:00+09:00",
+  "timestamp": "2026-12-17T09:32:53+09:00",
+  "inference_ms": 60.3,
   "detections": [
     {
       "class_name": "person",
-      "confidence": 0.92,
-      "bbox": [120, 80, 320, 420]
+      "confidence": 0.8534,
+      "bbox": [735, 52, 981, 372]
     }
   ]
 }
 ```
+
+- `event_type`: `person` 탐지 시 `"person_detected"`, 그 외 객체 탐지 시 `"object_detected"`, 미탐지 시 `"no_detection"`
+- `inference_ms`: 단일 프레임 추론 소요 시간(ms)
+- `bbox`: `[x1, y1, x2, y2]` 정수 픽셀 좌표

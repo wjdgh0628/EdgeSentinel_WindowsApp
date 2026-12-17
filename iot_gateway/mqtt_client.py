@@ -1,6 +1,7 @@
 import json
 import logging
 import threading
+import time
 from typing import Any, Callable, Dict
 
 import paho.mqtt.client as mqtt
@@ -18,27 +19,40 @@ TOPICS: Dict[str, str] = {
 
 
 class MqttClient:
-    """Thin Paho MQTT wrapper with auto-reconnect and JSON publishing."""
+    """Paho MQTT wrapper with initial-connect retry, auto-reconnect, and JSON publishing."""
 
     def __init__(
         self,
-        host: str = "localhost",
+        host: str = "127.0.0.1",
         port: int = 1883,
         client_id: str = "edgesentinel-client",
         keepalive: int = 60,
+        connect_retry_interval_sec: float = 3.0,
+        connect_max_retries: int = 0,
+        qos: int = 1,
     ) -> None:
         self.host = host
         self.port = int(port)
         self.client_id = client_id
         self.keepalive = int(keepalive)
+        self.connect_retry_interval_sec = float(connect_retry_interval_sec)
+        self.connect_max_retries = int(connect_max_retries)
+        self.qos = int(qos)
 
         self._connected_event = threading.Event()
         self._subscribed_event = threading.Event()
+        self._loop_started = False
+        self._last_attempt_ts = 0.0
+        self.connect_attempts = 0
+
         self._client = mqtt.Client(client_id=self.client_id)
         self._client.on_connect = self._on_connect
         self._client.on_disconnect = self._on_disconnect
         self._client.on_subscribe = self._on_subscribe
-        self._client.reconnect_delay_set(min_delay=1, max_delay=30)
+        self._client.reconnect_delay_set(
+            min_delay=max(1, int(self.connect_retry_interval_sec)),
+            max_delay=30,
+        )
 
     def _on_connect(self, client, userdata, flags, rc) -> None:
         if rc == 0:
@@ -59,34 +73,111 @@ class MqttClient:
     def is_connected(self) -> bool:
         return self._connected_event.is_set()
 
-    def connect(self, timeout: float = 5.0) -> bool:
-        self._client.connect(self.host, self.port, self.keepalive)
-        self._client.loop_start()
+    def _try_connect_once(self, timeout: float = 5.0) -> bool:
+        self.connect_attempts += 1
+        self._last_attempt_ts = time.monotonic()
+        try:
+            self._client.connect(self.host, self.port, self.keepalive)
+            if not self._loop_started:
+                self._client.loop_start()
+                self._loop_started = True
+        except Exception as exc:
+            logger.error(
+                "MQTT initial connect attempt #%d to %s:%s failed: %s",
+                self.connect_attempts,
+                self.host,
+                self.port,
+                exc,
+            )
+            return False
+
         if not self._connected_event.wait(timeout=timeout):
-            logger.error("Timed out waiting for MQTT broker %s:%s", self.host, self.port)
+            logger.error(
+                "Timed out waiting for MQTT CONNACK from %s:%s (attempt #%d)",
+                self.host,
+                self.port,
+                self.connect_attempts,
+            )
             return False
         return True
 
-    def publish_json(self, topic: str, payload: Dict[str, Any], qos: int = 0, retain: bool = False) -> bool:
+    def connect(
+        self,
+        timeout: float = 5.0,
+        blocking: bool = True,
+        stop_check: Callable[[], bool] = lambda: False,
+    ) -> bool:
+        """Connect to MQTT broker, retrying initial connection failures according to policy."""
+        if self.is_connected:
+            return True
+
+        if not blocking:
+            return self._try_connect_once(timeout=timeout)
+
+        attempts = 0
+        while not stop_check():
+            attempts += 1
+            if self._try_connect_once(timeout=timeout):
+                return True
+            if self.connect_max_retries > 0 and attempts >= self.connect_max_retries:
+                logger.error(
+                    "Exceeded connect_max_retries=%d for MQTT broker %s:%s",
+                    self.connect_max_retries,
+                    self.host,
+                    self.port,
+                )
+                return False
+            logger.info(
+                "Retrying MQTT connection to %s:%s in %.1fs...",
+                self.host,
+                self.port,
+                self.connect_retry_interval_sec,
+            )
+            time.sleep(self.connect_retry_interval_sec)
+        return False
+
+    def ensure_connected(self, timeout: float = 2.0) -> bool:
+        """Non-blocking periodic retry helper for pipelines running with continue_without_mqtt."""
+        if self.is_connected:
+            return True
+        now = time.monotonic()
+        if (now - self._last_attempt_ts) < self.connect_retry_interval_sec:
+            return False
+        if self.connect_max_retries > 0 and self.connect_attempts >= self.connect_max_retries:
+            return False
+        return self._try_connect_once(timeout=timeout)
+
+    def publish_json(
+        self,
+        topic: str,
+        payload: Dict[str, Any],
+        qos: int = None,
+        retain: bool = False,
+    ) -> bool:
+        """Queue JSON payload to local MQTT client (True = queued locally, not broker ACK)."""
         if not self.is_connected:
             logger.warning("MQTT not connected; skipping publish to %s", topic)
             return False
+        effective_qos = self.qos if qos is None else int(qos)
         data = json.dumps(payload, ensure_ascii=False)
-        info = self._client.publish(topic, data, qos=qos, retain=retain)
+        info = self._client.publish(topic, data, qos=effective_qos, retain=retain)
         return info.rc == mqtt.MQTT_ERR_SUCCESS
 
-    def subscribe(self, topic: str, callback: Callable[[str, str], None], qos: int = 0, timeout: float = 5.0) -> bool:
+    def subscribe(self, topic: str, callback: Callable[[str, str], None], qos: int = None, timeout: float = 5.0) -> bool:
         def _on_message(client, userdata, msg) -> None:
             callback(msg.topic, msg.payload.decode("utf-8", errors="replace"))
 
+        effective_qos = self.qos if qos is None else int(qos)
         self._subscribed_event.clear()
         self._client.on_message = _on_message
-        self._client.subscribe(topic, qos=qos)
+        self._client.subscribe(topic, qos=effective_qos)
         return self._subscribed_event.wait(timeout=timeout)
 
     def close(self) -> None:
         try:
-            self._client.loop_stop()
+            if self._loop_started:
+                self._client.loop_stop()
+                self._loop_started = False
             self._client.disconnect()
         except Exception as exc:
             logger.warning("Error closing MQTT client: %s", exc)

@@ -1,5 +1,7 @@
 import logging
 import os
+import shutil
+import subprocess
 import time
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -10,27 +12,57 @@ from .detector import BaseDetector, Detection, make_detection
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL_PATH = "/home/orangepi/workspace/Nov19/yolo11n_deepx_model"
+
+def query_dxrt_status() -> Dict[str, Any]:
+    """Query DX-RT CLI status (dxcli or dxrt-cli) for hardware/runtime verification."""
+    cli = shutil.which("dxcli") or shutil.which("dxrt-cli")
+    if not cli:
+        return {"cli": None, "available": False, "summary": None}
+    try:
+        proc = subprocess.run([cli, "-s"], capture_output=True, text=True, timeout=3, check=False)
+        lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+        summary = [
+            line
+            for line in lines
+            if any(k in line for k in ("DXRT", "Device 0", "RT Driver", "FW version", "NPU "))
+        ]
+        return {
+            "cli": cli,
+            "available": proc.returncode == 0 and any("Device 0" in l for l in summary),
+            "summary": summary[:8],
+        }
+    except Exception as exc:
+        return {"cli": cli, "available": False, "error": str(exc)}
 
 
 class NpuDetector(BaseDetector):
-    """DEEPX DX-M1 NPU detector wrapping the existing Ultralytics DXNN pipeline."""
+    """DEEPX DX-M1 NPU detector wrapping Ultralytics DXNN inference."""
 
     def __init__(
         self,
-        model_path: str = DEFAULT_MODEL_PATH,
-        conf_threshold: float = 0.5,
+        model_path: str,
+        conf_threshold: float = 0.25,
+        image_size: int = 640,
         target_classes: Optional[Iterable[str]] = None,
     ) -> None:
+        if not model_path:
+            raise ValueError("model_path must be specified in config/config.yaml")
         if not os.path.exists(model_path):
             raise FileNotFoundError(f"DXNN model path not found: {model_path}")
 
-        self.model_path = model_path
+        self.model_path = str(model_path)
         self.conf_threshold = float(conf_threshold)
+        self.image_size = int(image_size)
         self.target_classes = set(target_classes) if target_classes is not None else None
         self.last_inference_ms: float = 0.0
+        self._dxrt_status: Optional[Dict[str, Any]] = None
 
-        logger.info("Loading DEEPX YOLO model from %s", self.model_path)
+        logger.info(
+            "Loading DEEPX YOLO model from %s (imgsz=%d, conf=%.2f)",
+            self.model_path,
+            self.image_size,
+            self.conf_threshold,
+        )
         self._model = YOLO(self.model_path, task="detect")
 
     def detect(self, frame: np.ndarray) -> List[Detection]:
@@ -38,7 +70,12 @@ class NpuDetector(BaseDetector):
             raise ValueError("Input frame is empty or None")
 
         t0 = time.perf_counter()
-        results = self._model(frame, conf=self.conf_threshold, verbose=False)
+        results = self._model(
+            frame,
+            conf=self.conf_threshold,
+            imgsz=self.image_size,
+            verbose=False,
+        )
         self.last_inference_ms = (time.perf_counter() - t0) * 1000.0
 
         detections: List[Detection] = []
@@ -86,13 +123,31 @@ class NpuDetector(BaseDetector):
         )
         fmt = getattr(backend_model, "format", None) if backend_model is not None else None
 
+        names = getattr(backend_model, "names", None) or getattr(self._model, "names", None)
+        class_count = len(names) if isinstance(names, (dict, list)) else None
+
+        if self._dxrt_status is None:
+            self._dxrt_status = query_dxrt_status()
+
+        is_deepx_format = fmt == "deepx"
+        is_deepx_backend = bool(backend_cls and "DeepXBackend" in backend_cls)
+        is_dx_engine = bool(engine_cls and "dx_engine" in engine_cls)
+        has_dxrt_device = bool(self._dxrt_status.get("available")) or bool(dx_fds)
+
+        using_npu = bool(is_deepx_format and is_deepx_backend and is_dx_engine and has_dxrt_device)
+        cpu_fallback = (predictor is not None) and (not using_npu)
+
         return {
             "model_path": self.model_path,
+            "image_size": self.image_size,
+            "class_count": class_count,
             "format": fmt,
             "backend": backend_cls,
             "engine": engine_cls,
             "npu_device_fds": sorted(set(dx_fds)),
-            "using_dx_m1_npu": bool(fmt == "deepx" and dx_fds),
+            "dxrt_status": self._dxrt_status,
+            "using_dx_m1_npu": using_npu,
+            "cpu_fallback": cpu_fallback,
             "last_inference_ms": round(self.last_inference_ms, 2),
         }
 

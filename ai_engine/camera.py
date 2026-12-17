@@ -1,15 +1,27 @@
 import logging
 import time
-from typing import Optional, Tuple
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Optional, Tuple
 
 import cv2
 import numpy as np
 
 logger = logging.getLogger(__name__)
+KST = timezone(timedelta(hours=9))
+
+
+def decode_fourcc(fourcc_val: float) -> str:
+    """Decode OpenCV numeric FOURCC value into a 4-character string."""
+    val = int(fourcc_val)
+    if val <= 0:
+        return "UNKNOWN"
+    chars = [chr((val >> (8 * i)) & 0xFF) for i in range(4)]
+    text = "".join(c if 32 <= ord(c) < 127 else "?" for c in chars)
+    return text.strip() or "UNKNOWN"
 
 
 class CameraManager:
-    """Manages V4L2 USB camera lifecycle, capture, and reconnection."""
+    """Manages V4L2 USB camera lifecycle, config verification, capture, and reconnection."""
 
     def __init__(
         self,
@@ -31,6 +43,10 @@ class CameraManager:
 
         self._cap: Optional[cv2.VideoCapture] = None
         self._consecutive_failures = 0
+        self.frame_read_failures = 0
+        self.reconnect_count = 0
+        self.last_frame_timestamp: Optional[str] = None
+        self.actual_config: Dict[str, Any] = {}
 
     def open(self) -> bool:
         self.release()
@@ -48,15 +64,39 @@ class CameraManager:
 
         actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         actual_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        actual_fps = cap.get(cv2.CAP_PROP_FPS)
+        actual_fps = round(float(cap.get(cv2.CAP_PROP_FPS)), 2)
+        actual_fourcc = decode_fourcc(cap.get(cv2.CAP_PROP_FOURCC))
+
+        self.actual_config = {
+            "width": actual_w,
+            "height": actual_h,
+            "fps": actual_fps,
+            "fourcc": actual_fourcc,
+        }
+
         logger.info(
-            "Camera /dev/video%d opened (%dx%d @ %.1f fps, fourcc=%s)",
+            "Camera /dev/video%d opened (requested=%dx%d @ %d fps %s | actual=%dx%d @ %.2f fps %s)",
             self.device_index,
+            self.width,
+            self.height,
+            self.fps,
+            self.fourcc,
             actual_w,
             actual_h,
             actual_fps,
-            self.fourcc,
+            actual_fourcc,
         )
+
+        mismatches = []
+        if actual_w != self.width or actual_h != self.height:
+            mismatches.append(f"resolution requested={self.width}x{self.height} actual={actual_w}x{actual_h}")
+        if self.fps > 0 and actual_fps > 0 and abs(actual_fps - self.fps) > 1.0:
+            mismatches.append(f"fps requested={self.fps} actual={actual_fps}")
+        if self.fourcc and actual_fourcc != "UNKNOWN" and actual_fourcc != self.fourcc:
+            mismatches.append(f"fourcc requested={self.fourcc} actual={actual_fourcc}")
+        if mismatches:
+            logger.warning("Camera setting mismatch on /dev/video%d: %s", self.device_index, "; ".join(mismatches))
+
         self._cap = cap
         self._consecutive_failures = 0
         return True
@@ -67,26 +107,50 @@ class CameraManager:
     def read_frame(self) -> Tuple[bool, Optional[np.ndarray]]:
         if not self.is_opened():
             if not self.open():
+                self.frame_read_failures += 1
                 time.sleep(self.reconnect_interval_sec)
                 return False, None
 
         ret, frame = self._cap.read()
         if ret and frame is not None and frame.size > 0:
             self._consecutive_failures = 0
+            self.last_frame_timestamp = datetime.now(KST).isoformat(timespec="seconds")
             return True, frame
 
         self._consecutive_failures += 1
+        self.frame_read_failures += 1
         logger.warning(
-            "Frame capture failed (%d/%d)",
+            "Frame capture failed (%d/%d, total_failures=%d)",
             self._consecutive_failures,
             self.max_consecutive_failures,
+            self.frame_read_failures,
         )
         if self._consecutive_failures >= self.max_consecutive_failures:
-            logger.warning("Reconnecting camera after %d consecutive failures...", self._consecutive_failures)
+            self.reconnect_count += 1
+            logger.warning(
+                "Reconnecting camera (attempt #%d) after %d consecutive failures...",
+                self.reconnect_count,
+                self._consecutive_failures,
+            )
             self.release()
             time.sleep(self.reconnect_interval_sec)
             self.open()
         return False, None
+
+    def get_stats(self) -> Dict[str, Any]:
+        return {
+            "device_index": self.device_index,
+            "requested": {
+                "width": self.width,
+                "height": self.height,
+                "fps": self.fps,
+                "fourcc": self.fourcc,
+            },
+            "actual": dict(self.actual_config),
+            "frame_read_failures": self.frame_read_failures,
+            "reconnect_count": self.reconnect_count,
+            "last_frame_timestamp": self.last_frame_timestamp,
+        }
 
     def release(self) -> None:
         if self._cap is not None:

@@ -1,0 +1,9 @@
+# Tested versions on Orange Pi 5 Plus (Ubuntu 22.04 Jammy, Python 3.10.12)
+# NOTE: Do NOT blindly upgrade dx-engine or DX-RT packages; keep the working DX-M1 runtime version.
+# dx-engine==3.5.0  # Pre-installed with DEEPX DX-RT 3.5.0
+
+numpy==2.2.6
+opencv-python==5.0.0.93
+paho-mqtt==1.5.1
+PyYAML==5.4.1
+ultralytics==8.4.215

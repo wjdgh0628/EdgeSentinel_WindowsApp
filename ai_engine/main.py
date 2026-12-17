@@ -4,9 +4,9 @@ import os
 import signal
 import sys
 import time
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import cv2
 import yaml
@@ -69,6 +69,33 @@ def build_event_payload(
     }
 
 
+def verify_npu_requirement(backend_info: Dict[str, Any], require_npu: bool, logger: logging.Logger) -> bool:
+    """Validate NPU execution state. Returns True if pipeline may proceed, False if it must abort."""
+    using_npu = bool(backend_info.get("using_dx_m1_npu"))
+    logger.info(
+        "Detector backend summary: model=%s, imgsz=%s, classes=%s, backend=%s, engine=%s, using_dx_m1_npu=%s, cpu_fallback=%s",
+        backend_info.get("model_path"),
+        backend_info.get("image_size"),
+        backend_info.get("class_count"),
+        backend_info.get("backend"),
+        backend_info.get("engine"),
+        using_npu,
+        backend_info.get("cpu_fallback"),
+    )
+    if using_npu:
+        return True
+    if require_npu:
+        logger.error(
+            "require_npu=true but DX-M1 NPU execution was NOT verified (%s). Aborting pipeline.",
+            backend_info,
+        )
+        return False
+    logger.warning(
+        "DX-M1 NPU execution was NOT verified; continuing in CPU/fallback mode because require_npu=false."
+    )
+    return True
+
+
 def draw_detections(frame, detections: List[Detection]) -> None:
     for det in detections:
         x1, y1, x2, y2 = det["bbox"]
@@ -95,6 +122,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--show", action="store_true", help="Show OpenCV display window")
     parser.add_argument("--no-show", action="store_true", help="Disable OpenCV display window")
+    parser.add_argument("--allow-cpu", action="store_true", help="Allow CPU fallback even if require_npu=true")
     parser.add_argument("--duration", type=float, default=0.0, help="Run for N seconds then exit (0 = infinite)")
     parser.add_argument("--conf", type=float, default=None, help="Override confidence threshold")
     return parser.parse_args()
@@ -111,6 +139,19 @@ def main() -> int:
     mqtt_cfg = cfg.get("mqtt", {})
     disp_cfg = cfg.get("display", {})
 
+    model_path = det_cfg.get("model_path")
+    if not model_path:
+        logger.error("detector.model_path is missing in %s", args.config)
+        return 1
+
+    conf_threshold = (
+        args.conf
+        if args.conf is not None
+        else float(det_cfg.get("confidence", det_cfg.get("conf_threshold", 0.25)))
+    )
+    image_size = int(det_cfg.get("image_size", 640))
+    require_npu = bool(det_cfg.get("require_npu", True)) and (not args.allow_cpu)
+
     show_window = bool(disp_cfg.get("show_window", False))
     if args.show:
         show_window = True
@@ -121,7 +162,9 @@ def main() -> int:
         show_window = False
 
     window_name = disp_cfg.get("window_name", "EdgeSentinel - DX-M1")
-    conf_threshold = args.conf if args.conf is not None else float(det_cfg.get("conf_threshold", 0.4))
+
+    mqtt_enabled = bool(mqtt_cfg.get("enabled", True))
+    continue_without_mqtt = bool(mqtt_cfg.get("continue_without_mqtt", True))
     detection_topic = mqtt_cfg.get("detection_topic", "edgesentinel/ai/detection")
     publish_empty = bool(mqtt_cfg.get("publish_empty", False))
     min_publish_interval = float(mqtt_cfg.get("min_publish_interval_sec", 0.5))
@@ -146,37 +189,64 @@ def main() -> int:
         max_consecutive_failures=cam_cfg.get("max_consecutive_failures", 10),
     )
     detector = NpuDetector(
-        model_path=det_cfg.get("model_path", "/home/orangepi/workspace/Nov19/yolo11n_deepx_model"),
+        model_path=model_path,
         conf_threshold=conf_threshold,
+        image_size=image_size,
         target_classes=det_cfg.get("target_classes"),
     )
-    mqtt_client = MqttClient(
-        host=mqtt_cfg.get("host", "localhost"),
-        port=mqtt_cfg.get("port", 1883),
-        client_id=mqtt_cfg.get("client_id", "edgesentinel-ai-engine"),
-    )
+    mqtt_client: Optional[MqttClient] = None
+    if mqtt_enabled:
+        mqtt_client = MqttClient(
+            host=mqtt_cfg.get("host", "127.0.0.1"),
+            port=mqtt_cfg.get("port", 1883),
+            client_id=mqtt_cfg.get("client_id", "edgesentinel-ai-engine"),
+            connect_retry_interval_sec=mqtt_cfg.get("connect_retry_interval_sec", 3.0),
+            connect_max_retries=mqtt_cfg.get("connect_max_retries", 0),
+            qos=mqtt_cfg.get("qos", 1),
+        )
 
     frame_count = 0
     error_count = 0
     published_count = 0
     total_infer_ms = 0.0
     last_publish_ts = 0.0
-    npu_logged = False
+    npu_verified = False
+    exit_code = 0
     start_ts = time.monotonic()
 
     try:
         if not camera.open():
             logger.error("Initial camera open failed; will retry in loop.")
 
-        if not mqtt_client.connect(timeout=5.0):
-            logger.warning("Initial MQTT connection failed; will retry publishing when broker is available.")
+        if mqtt_client is not None:
+            connected = mqtt_client.connect(
+                timeout=5.0,
+                blocking=not continue_without_mqtt,
+                stop_check=lambda: not running,
+            )
+            if not connected:
+                if not continue_without_mqtt:
+                    logger.error("MQTT connection required (continue_without_mqtt=false); exiting.")
+                    return 1
+                logger.warning(
+                    "Initial MQTT connection failed; continuing camera/NPU loop and retrying periodically."
+                )
 
-        logger.info("EdgeSentinel pipeline started (device_id=%s, topic=%s)", device_id, detection_topic)
+        logger.info(
+            "EdgeSentinel pipeline started (device_id=%s, model=%s, require_npu=%s, mqtt_enabled=%s)",
+            device_id,
+            model_path,
+            require_npu,
+            mqtt_enabled,
+        )
 
         while running:
             if args.duration > 0 and (time.monotonic() - start_ts) >= args.duration:
                 logger.info("Reached requested duration (%.1fs); stopping.", args.duration)
                 break
+
+            if mqtt_client is not None and not mqtt_client.is_connected:
+                mqtt_client.ensure_connected(timeout=2.0)
 
             ok, frame = camera.read_frame()
             if not ok or frame is None:
@@ -193,30 +263,33 @@ def main() -> int:
             frame_count += 1
             total_infer_ms += detector.last_inference_ms
 
-            if not npu_logged:
+            if not npu_verified:
                 backend_info = detector.get_backend_info()
-                logger.info("Backend verified: %s", backend_info)
-                npu_logged = True
+                if not verify_npu_requirement(backend_info, require_npu, logger):
+                    exit_code = 2
+                    break
+                npu_verified = True
 
-            now = time.monotonic()
-            should_publish = (bool(detections) or publish_empty) and (
-                (now - last_publish_ts) >= min_publish_interval
-            )
-            if should_publish:
-                payload = build_event_payload(device_id, detections, detector.last_inference_ms)
-                if mqtt_client.publish_json(detection_topic, payload):
-                    published_count += 1
-                    last_publish_ts = now
-                    if published_count <= 3 or published_count % 20 == 0:
-                        logger.info(
-                            "Published #%d (%s, %d objs, %.1fms)",
-                            published_count,
-                            payload["event_type"],
-                            len(detections),
-                            detector.last_inference_ms,
-                        )
-                else:
-                    error_count += 1
+            if mqtt_client is not None:
+                now = time.monotonic()
+                should_publish = (bool(detections) or publish_empty) and (
+                    (now - last_publish_ts) >= min_publish_interval
+                )
+                if should_publish:
+                    payload = build_event_payload(device_id, detections, detector.last_inference_ms)
+                    if mqtt_client.publish_json(detection_topic, payload):
+                        published_count += 1
+                        last_publish_ts = now
+                        if published_count <= 3 or published_count % 20 == 0:
+                            logger.info(
+                                "Queued MQTT #%d (%s, %d objs, %.1fms)",
+                                published_count,
+                                payload["event_type"],
+                                len(detections),
+                                detector.last_inference_ms,
+                            )
+                    else:
+                        error_count += 1
 
             if show_window:
                 draw_detections(frame, detections)
@@ -231,21 +304,23 @@ def main() -> int:
         elapsed = max(0.001, time.monotonic() - start_ts)
         avg_ms = (total_infer_ms / frame_count) if frame_count else 0.0
         logger.info(
-            "Pipeline summary: elapsed=%.1fs, frames=%d (%.1f fps), avg_infer=%.2fms, published=%d, errors=%d",
+            "Pipeline summary: elapsed=%.1fs, frames=%d (%.1f fps), avg_infer=%.2fms, queued_mqtt=%d, errors=%d, camera_stats=%s",
             elapsed,
             frame_count,
             frame_count / elapsed,
             avg_ms,
             published_count,
             error_count,
+            camera.get_stats(),
         )
         camera.release()
         detector.close()
-        mqtt_client.close()
+        if mqtt_client is not None:
+            mqtt_client.close()
         if show_window:
             cv2.destroyAllWindows()
 
-    return 0
+    return exit_code
 
 
 if __name__ == "__main__":

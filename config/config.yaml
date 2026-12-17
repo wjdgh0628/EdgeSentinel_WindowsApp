@@ -10,15 +10,23 @@ camera:
   max_consecutive_failures: 10
 
 detector:
-  model_path: "/home/orangepi/workspace/Nov19/yolo11n_deepx_model"
-  conf_threshold: 0.4
+  backend: "deepx"
+  model_path: "/home/orangepi/models/yolo26n_deepx_model"
+  confidence: 0.25
+  image_size: 640
+  require_npu: true
   target_classes: null
 
 mqtt:
-  host: "localhost"
+  enabled: true
+  host: "127.0.0.1"
   port: 1883
   client_id: "edgesentinel-ai-engine"
   detection_topic: "edgesentinel/ai/detection"
+  connect_retry_interval_sec: 3.0
+  connect_max_retries: 0
+  continue_without_mqtt: true
+  qos: 1
   publish_empty: false
   min_publish_interval_sec: 0.5
 

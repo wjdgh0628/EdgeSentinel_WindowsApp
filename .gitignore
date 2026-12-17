@@ -5,4 +5,10 @@ venv/
 logs/
 data/events/
 *.mp4
+*.jpg
+*.jpeg
+*.png
+*.pt
+*.onnx
+*.dxnn
 .DS_Store
