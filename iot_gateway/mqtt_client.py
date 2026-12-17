@@ -163,6 +163,13 @@ class MqttClient:
         info = self._client.publish(topic, data, qos=effective_qos, retain=retain)
         return info.rc == mqtt.MQTT_ERR_SUCCESS
 
+    def publish_tracked(self, topic: str, payload: Dict[str, Any]):
+        """Return MQTTMessageInfo when queued with QoS 1, or None on failure. Check info.is_published() for PUBACK."""
+        if not self.is_connected:
+            return None
+        info = self._client.publish(topic, json.dumps(payload, ensure_ascii=False), qos=1)
+        return info if info.rc == mqtt.MQTT_ERR_SUCCESS else None
+
     def subscribe(self, topic: str, callback: Callable[[str, str], None], qos: int = None, timeout: float = 5.0) -> bool:
         def _on_message(client, userdata, msg) -> None:
             callback(msg.topic, msg.payload.decode("utf-8", errors="replace"))

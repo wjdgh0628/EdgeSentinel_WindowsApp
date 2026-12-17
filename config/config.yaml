@@ -1,6 +1,7 @@
 device_id: "orangepi-01"
 
 camera:
+  id: "cam-01"
   device_index: 0
   width: 1280
   height: 720
@@ -16,6 +17,19 @@ detector:
   image_size: 640
   require_npu: true
   target_classes: null
+
+events:
+  min_confidence: 0.5
+  classes: ["person"]
+  cooldown_sec: 10.0
+  iou_threshold: 0.3
+  topic: "edgesentinel/ai/event"
+  resend_interval_sec: 5.0
+
+storage:
+  db_path: "data/edgesentinel.db"
+  snapshot_dir: "data/events"
+  jpeg_quality: 90
 
 mqtt:
   enabled: true

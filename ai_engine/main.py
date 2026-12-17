@@ -18,6 +18,11 @@ if str(PROJECT_ROOT) not in sys.path:
 from ai_engine.camera import CameraManager
 from ai_engine.detector import Detection
 from ai_engine.npu_adapter import NpuDetector
+from database.event_repository import EventRepository
+from event_manager.event_filter import EventFilter
+from event_manager.event_manager import EventManager
+from event_manager.publisher import EventPublisher
+from event_manager.snapshot_manager import SnapshotManager
 from iot_gateway.mqtt_client import MqttClient
 
 KST = timezone(timedelta(hours=9))
@@ -113,7 +118,7 @@ def draw_detections(frame, detections: List[Detection]) -> None:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="EdgeSentinel AI Engine (Camera -> DX-M1 YOLO -> MQTT)")
+    parser = argparse.ArgumentParser(description="EdgeSentinel AI Engine (Camera -> DX-M1 YOLO -> Events/DB/MQTT)")
     parser.add_argument(
         "--config",
         type=Path,
@@ -136,6 +141,8 @@ def main() -> int:
     device_id = cfg.get("device_id", "orangepi-01")
     cam_cfg = cfg.get("camera", {})
     det_cfg = cfg.get("detector", {})
+    ev_cfg = cfg.get("events", {})
+    st_cfg = cfg.get("storage", {})
     mqtt_cfg = cfg.get("mqtt", {})
     disp_cfg = cfg.get("display", {})
 
@@ -205,11 +212,33 @@ def main() -> int:
             qos=mqtt_cfg.get("qos", 1),
         )
 
+    events = EventManager(
+        cam_cfg.get("id", "cam-01"),
+        EventFilter(ev_cfg.get("cooldown_sec", 10.0), ev_cfg.get("iou_threshold", 0.3)),
+        ev_cfg.get("min_confidence", 0.5),
+        ev_cfg.get("classes"),
+    )
+    snapshots = SnapshotManager(
+        PROJECT_ROOT,
+        st_cfg.get("snapshot_dir", "data/events"),
+        st_cfg.get("jpeg_quality", 90),
+    )
+    repo = EventRepository(PROJECT_ROOT / st_cfg.get("db_path", "data/edgesentinel.db"))
+    publisher: Optional[EventPublisher] = None
+    if mqtt_client is not None:
+        publisher = EventPublisher(
+            mqtt_client,
+            repo,
+            ev_cfg.get("topic", "edgesentinel/ai/event"),
+            device_id,
+        )
+
     frame_count = 0
     error_count = 0
     published_count = 0
     total_infer_ms = 0.0
     last_publish_ts = 0.0
+    last_resend_ts = 0.0
     npu_verified = False
     exit_code = 0
     start_ts = time.monotonic()
@@ -248,6 +277,12 @@ def main() -> int:
             if mqtt_client is not None and not mqtt_client.is_connected:
                 mqtt_client.ensure_connected(timeout=2.0)
 
+            if publisher is not None:
+                publisher.poll()
+                if time.monotonic() - last_resend_ts >= float(ev_cfg.get("resend_interval_sec", 5.0)):
+                    publisher.resend_unpublished()
+                    last_resend_ts = time.monotonic()
+
             ok, frame = camera.read_frame()
             if not ok or frame is None:
                 error_count += 1
@@ -270,6 +305,12 @@ def main() -> int:
                     break
                 npu_verified = True
 
+            for event in events.process(detections, detector.last_inference_ms):
+                event.snapshot_path = snapshots.save(frame, event.event_id, event.captured_at)
+                repo.save(event)
+                if publisher is not None:
+                    publisher.send(event)
+
             if mqtt_client is not None:
                 now = time.monotonic()
                 should_publish = (bool(detections) or publish_empty) and (
@@ -282,7 +323,7 @@ def main() -> int:
                         last_publish_ts = now
                         if published_count <= 3 or published_count % 20 == 0:
                             logger.info(
-                                "Queued MQTT #%d (%s, %d objs, %.1fms)",
+                                "Queued detection MQTT #%d (%s, %d objs, %.1fms)",
                                 published_count,
                                 payload["event_type"],
                                 len(detections),
@@ -301,10 +342,13 @@ def main() -> int:
     except KeyboardInterrupt:
         logger.info("KeyboardInterrupt received; stopping.")
     finally:
+        if publisher is not None:
+            time.sleep(0.2)
+            publisher.poll()
         elapsed = max(0.001, time.monotonic() - start_ts)
         avg_ms = (total_infer_ms / frame_count) if frame_count else 0.0
         logger.info(
-            "Pipeline summary: elapsed=%.1fs, frames=%d (%.1f fps), avg_infer=%.2fms, queued_mqtt=%d, errors=%d, camera_stats=%s",
+            "Pipeline summary: elapsed=%.1fs, frames=%d (%.1f fps), avg_infer=%.2fms, queued_detection_mqtt=%d, errors=%d, camera_stats=%s",
             elapsed,
             frame_count,
             frame_count / elapsed,
@@ -312,6 +356,17 @@ def main() -> int:
             published_count,
             error_count,
             camera.get_stats(),
+        )
+        logger.info(
+            "Events: created=%d suppressed=%d snapshot=%d/%d db=%d/%d mqtt=%d/%d (ok/fail)",
+            events.created_count,
+            events.suppressed_count,
+            snapshots.saved_count,
+            snapshots.failed_count,
+            repo.saved_count,
+            repo.failed_count,
+            publisher.confirmed_count if publisher else 0,
+            publisher.failed_count if publisher else 0,
         )
         camera.release()
         detector.close()

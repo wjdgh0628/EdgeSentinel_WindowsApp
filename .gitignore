@@ -3,7 +3,7 @@ __pycache__/
 .venv/
 venv/
 logs/
-data/events/
+data/
 *.mp4
 *.jpg
 *.jpeg
