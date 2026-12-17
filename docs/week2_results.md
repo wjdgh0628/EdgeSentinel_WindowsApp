@@ -2,24 +2,24 @@
 
 - **측정 일시:** 2026-12-17
 - **측정 장비:** Orange Pi 5 Plus (RK3588, Ubuntu 22.04, Python 3.10.12) + DEEPX DX-M1 + ABKO APC925 QHD WEBCAM (`/dev/video0`, `1280×720 MJPG @ 30fps`)
-- **최종 채택 모델:** `/home/orangepi/models/yolo26n_w2_deepx_model` (`yolo26n.dxnn`, SHA256 `c5eeaee4...`, x86-64 `dx-com 2.5.0` 신규 INT8 양자화)
+- **최종 채택 모델:** `/home/orangepi/models/yolo26n_w2_deepx_model` (`yolo26n.dxnn`, SHA256 `c5eeaee4...`, x86-64 `dx-com 2.5.0` / `ultralytics 8.4.115` 신규 INT8 양자화, 캘리브레이션 32장 — 현장 24장 + COCO8 8장, 계획한 약 100장보다 적음)
 
 ## 1. 테스트 통과 현황
 
 | 구분 | 명령 | 결과 |
 | --- | --- | --- |
-| 단위 테스트 (Mock) | `python3 -m unittest tests/test_resilience.py tests/test_event_filter.py tests/test_event_manager.py tests/test_event_repository.py -v` | **16/16 통과 (`0.106s`)** |
+| 단위 테스트 (Mock) | `python3 -m unittest tests/test_resilience.py tests/test_event_filter.py tests/test_event_manager.py tests/test_event_repository.py -v` | **16/16 통과 (`0.106s`)** *(이후 중복 이벤트 버그 수정 테스트 2건 추가)* |
 | 실기기 통합 테스트 (신규 `yolo26n_w2`) | `python3 -m unittest tests/test_hardware_integration.py -v` | **2/2 통과 (`3.973s`)** |
 | 신규 모델 50회 벤치마크 | `python3 scripts/verify_npu_detector.py --camera --runs 50` | **통과 (평균 `75.02 ms`, 최소 `63.84 ms`, 최대 `86.73 ms`, `using_dx_m1_npu=true`)** |
-| 정확도 비교 (`coco128.yaml`) | `yolo val task=detect model=... data=coco128.yaml imgsz=640` | **신규 INT8 채택 (`person` AP `0.518 → 0.531`, 속도 `60.3ms → 56.2ms`)** |
+| 정확도 비교 (`coco128.yaml`) | `yolo val task=detect model=... data=coco128.yaml imgsz=640` | **신규 INT8 채택** (`person` AP `0.518 → 0.531`, 표본 61장으로 비슷한 수준; `yolo val` 추론 `60.3 ms → 56.2 ms`) |
 | 브로커 장애·재전송 테스트 | `mosquitto` 중단 → `main.py --duration 16 --no-show` → 6초 후 재시작 | **통과 (미발행 3건 → 복구 후 0건)** |
 
 ## 2. 실측 성능표
 
 | 지표 | 수집 방법 | 실측 결과 |
 | --- | --- | --- |
-| 신규 모델 단독 추론 (50회, 전·후처리 포함) | `verify_npu_detector.py --camera --runs 50` | **평균 `75.02 ms`** (최소 `63.84 ms`, 최대 `86.73 ms`) |
-| 신규 모델 `yolo val` 추론 (`coco128.yaml`) | `yolo val` | **`56.2 ms`** (전처리 `4.0 ms`, 후처리 `0.7 ms`) |
+| 신규 모델 단독 추론 (50회, 전·후처리 포함) | `verify_npu_detector.py --camera --runs 50` | **평균 `75.02 ms`** (최소 `63.84 ms`, 최대 `86.73 ms`) *(1주차 기존 모델 20회 `71.88 ms`와 실행 횟수·장면·온도 등 조건이 같지 않을 수 있음)* |
+| 신규 모델 `yolo val` 추론 (`coco128.yaml`) | `yolo val` | **`56.2 ms`** (전처리 `4.0 ms`, 후처리 `0.7 ms`; 기존 INT8 `60.3 ms` 대비 `yolo val` 기준 속도 개선) |
 | 파이프라인 평균 추론 / FPS (16.3초 실행) | 종료 요약 `avg_infer` / FPS | **`59.80 ms` / `12.9 fps`** (`209 frames`, `1280×720 MJPG`) |
 | NPU 사용 여부 | `get_backend_info()` | **`using_dx_m1_npu=True`, `cpu_fallback=False`** (`DeepXBackend`, `InferenceEngine`, `/dev/dxrt0`, `dxcli -s` NPU `36~37°C`) |
 | 이벤트 생성 / 억제 | `EventManager` 카운터 | **`3` 생성 / `256` 억제** |

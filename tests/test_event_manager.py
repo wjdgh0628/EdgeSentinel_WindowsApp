@@ -35,6 +35,28 @@ class TestEventManager(unittest.TestCase):
             self.assertIsNone(s.save(np.array([]), "bad", "2026-12-18T10:00:00+09:00"))
             self.assertEqual((s.saved_count, s.failed_count), (1, 1))
 
+    def test_low_conf_dip_longer_than_cooldown_does_not_reemit(self):
+        now = 0.0
+        m = EventManager("cam-01", EventFilter(cooldown_sec=10.0, clock=lambda: now), min_confidence=0.5)
+        self.assertEqual(len(m.process([det(0.6)], 10.0)), 1)
+        for now in (4.0, 8.0, 12.0):
+            self.assertEqual(m.process([det(0.45)], 10.0), [])
+        now = 13.0
+        self.assertEqual(m.process([det(0.6)], 10.0), [])
+        self.assertEqual(m.created_count, 1)
+        self.assertEqual(m.suppressed_count, 1)
+
+    def test_low_conf_first_then_high_conf_emits_once(self):
+        now = 0.0
+        m = EventManager("cam-01", EventFilter(cooldown_sec=10.0, clock=lambda: now), min_confidence=0.5)
+        self.assertEqual(m.process([det(0.3)], 10.0), [])
+        now = 2.0
+        self.assertEqual(len(m.process([det(0.6)], 10.0)), 1)
+        now = 4.0
+        self.assertEqual(m.process([det(0.6)], 10.0), [])
+        self.assertEqual(m.created_count, 1)
+        self.assertEqual(m.suppressed_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

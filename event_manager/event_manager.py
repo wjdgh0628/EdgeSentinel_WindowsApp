@@ -26,15 +26,19 @@ class EventManager:
         self.suppressed_count = 0
 
     def process(self, detections: List[dict], inference_ms: float) -> List[Event]:
-        eligible = [
-            d
-            for d in detections
-            if d["confidence"] >= self.min_confidence
-            and (self.classes is None or d["class_name"] in self.classes)
+        in_class = [
+            d for d in detections if self.classes is None or d["class_name"] in self.classes
         ]
-        fresh = self.event_filter.filter(eligible)
-        self.suppressed_count += len(eligible) - len(fresh)
-        logger.debug("detections=%d eligible=%d new=%d", len(detections), len(eligible), len(fresh))
+        eligible_count = sum(1 for d in in_class if d["confidence"] >= self.min_confidence)
+        fresh = self.event_filter.filter(in_class, min_confidence=self.min_confidence)
+        self.suppressed_count += eligible_count - len(fresh)
+        logger.debug(
+            "detections=%d in_class=%d eligible=%d new=%d",
+            len(detections),
+            len(in_class),
+            eligible_count,
+            len(fresh),
+        )
 
         now = datetime.now(KST).isoformat(timespec="milliseconds")
         events = []

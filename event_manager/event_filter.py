@@ -22,14 +22,16 @@ class EventFilter:
         self.cooldown_sec = cooldown_sec
         self.iou_threshold = iou_threshold
         self._clock = clock
-        self._active: List[dict] = []
+        self._active: List[dict] = []  # {class_name, bbox, last_seen, emitted}
 
-    def filter(self, detections: List[dict]) -> List[dict]:
+    def filter(self, detections: List[dict], min_confidence: float = 0.0) -> List[dict]:
         now = self._clock()
         self._active = [a for a in self._active if now - a["last_seen"] < self.cooldown_sec]
+        ordered = sorted(detections, key=lambda d: d["confidence"], reverse=True)
         unmatched = list(self._active)
         new = []
-        for det in detections:
+        for det in ordered:
+            qualifies = det["confidence"] >= min_confidence
             best = max(
                 (a for a in unmatched if a["class_name"] == det["class_name"]),
                 key=lambda a: iou(a["bbox"], det["bbox"]),
@@ -38,9 +40,18 @@ class EventFilter:
             if best is not None and iou(best["bbox"], det["bbox"]) >= self.iou_threshold:
                 unmatched.remove(best)
                 best.update(bbox=det["bbox"], last_seen=now)
+                if qualifies and not best["emitted"]:
+                    best["emitted"] = True
+                    new.append(det)
             else:
                 self._active.append(
-                    {"class_name": det["class_name"], "bbox": det["bbox"], "last_seen": now}
+                    {
+                        "class_name": det["class_name"],
+                        "bbox": det["bbox"],
+                        "last_seen": now,
+                        "emitted": qualifies,
+                    }
                 )
-                new.append(det)
+                if qualifies:
+                    new.append(det)
         return new
