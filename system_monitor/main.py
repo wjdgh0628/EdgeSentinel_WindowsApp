@@ -55,7 +55,11 @@ def main() -> None:
     camera_index = int(cfg.get("camera", {}).get("device_index", 0))
     npu_cli_interval = float(cfg.get("monitor", {}).get("npu_cli_interval_sec", DEFAULT_NPU_CLI_INTERVAL_SEC))
 
-    repo = EventRepository(ROOT / "data" / "edgesentinel.db")
+    st_cfg = cfg.get("storage", {})
+    repo = EventRepository(
+        ROOT / st_cfg.get("db_path", "data/edgesentinel.db"),
+        busy_timeout_sec=float(st_cfg.get("busy_timeout_sec", 5.0)),
+    )
     spool_dir = ROOT / "data" / "spool"
     mqtt = MqttClient(
         client_id="edgesentinel-monitor",

@@ -22,10 +22,23 @@ CREATE INDEX IF NOT EXISTS idx_events_captured ON events(captured_at);
 CREATE INDEX IF NOT EXISTS idx_events_class ON events(class_name, captured_at);
 """
 
+SENSOR_SCHEMA = """
+CREATE TABLE IF NOT EXISTS sensor_readings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sensor_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    value REAL NOT NULL,
+    unit TEXT,
+    measured_at TEXT NOT NULL,
+    received_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_sensor_time ON sensor_readings(sensor_id, measured_at);
+"""
+
 
 @contextmanager
-def connect(db_path: Path) -> Iterator[sqlite3.Connection]:
-    conn = sqlite3.connect(str(db_path), timeout=1.0)
+def connect(db_path: Path, timeout: float = 5.0) -> Iterator[sqlite3.Connection]:
+    conn = sqlite3.connect(str(db_path), timeout=timeout)
     conn.row_factory = sqlite3.Row
     try:
         with conn:
@@ -34,8 +47,21 @@ def connect(db_path: Path) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
-def init_db(db_path: Path) -> None:
+def migrate(conn: sqlite3.Connection) -> None:
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(events)").fetchall()}
+    if "uplink_forwarded_at" not in cols:
+        conn.execute("ALTER TABLE events ADD COLUMN uplink_forwarded_at TEXT")
+    if "source" not in cols:
+        conn.execute("ALTER TABLE events ADD COLUMN source TEXT NOT NULL DEFAULT 'camera'")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_events_uplink ON events(uplink_forwarded_at, captured_at)"
+    )
+    conn.executescript(SENSOR_SCHEMA)
+
+
+def init_db(db_path: Path, timeout: float = 5.0) -> None:
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-    with connect(db_path) as conn:
+    with connect(db_path, timeout=timeout) as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
+        migrate(conn)

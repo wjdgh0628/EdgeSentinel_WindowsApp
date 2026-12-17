@@ -1,14 +1,15 @@
 import json
 import logging
 import sqlite3
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from .db import connect, init_db
 from .models import Event
 
 logger = logging.getLogger(__name__)
+KST = timezone(timedelta(hours=9))
 FIELDS = (
     "event_id",
     "event_type",
@@ -19,22 +20,39 @@ FIELDS = (
     "inference_ms",
     "snapshot_path",
     "status",
+    "source",
 )
 
 
+def _utc_sqlite_to_kst_iso(ts: Optional[str]) -> Optional[str]:
+    if not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(ts.replace(" ", "T"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(KST).isoformat(timespec="seconds")
+    except ValueError:
+        return ts
+
+
 class EventRepository:
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Path, busy_timeout_sec: float = 5.0) -> None:
         self.db_path = Path(db_path)
+        self.busy_timeout_sec = float(busy_timeout_sec)
         self.saved_count = 0
         self.failed_count = 0
-        init_db(self.db_path)
+        init_db(self.db_path, timeout=self.busy_timeout_sec)
+
+    def _connect(self):
+        return connect(self.db_path, timeout=self.busy_timeout_sec)
 
     def save(self, event: Event) -> bool:
         cols = FIELDS + ("bbox_json",)
         values = [getattr(event, f) for f in FIELDS] + [json.dumps(event.bbox)]
         sql = f"INSERT INTO events ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})"
         try:
-            with connect(self.db_path) as conn:
+            with self._connect() as conn:
                 conn.execute(sql, values)
         except sqlite3.Error as exc:
             self.failed_count += 1
@@ -45,7 +63,7 @@ class EventRepository:
 
     def _select(self, tail: str, params: tuple) -> List[Event]:
         try:
-            with connect(self.db_path) as conn:
+            with self._connect() as conn:
                 rows = conn.execute(f"SELECT * FROM events {tail}", params).fetchall()
         except sqlite3.Error as exc:
             logger.error("DB query failed: %s", exc)
@@ -75,7 +93,7 @@ class EventRepository:
 
     def mark_published(self, event_id: str) -> bool:
         try:
-            with connect(self.db_path) as conn:
+            with self._connect() as conn:
                 cur = conn.execute(
                     "UPDATE events SET mqtt_published_at = CURRENT_TIMESTAMP WHERE event_id = ?",
                     (event_id,),
@@ -85,9 +103,45 @@ class EventRepository:
             logger.error("DB update failed for %s: %s", event_id, exc)
             return False
 
+    def pending_uplink(self, limit: int = 20) -> List[Event]:
+        return self._select(
+            "WHERE uplink_forwarded_at IS NULL ORDER BY captured_at ASC LIMIT ?",
+            (limit,),
+        )
+
+    def mark_uplinked(self, event_id: str) -> bool:
+        try:
+            with self._connect() as conn:
+                cur = conn.execute(
+                    "UPDATE events SET uplink_forwarded_at = CURRENT_TIMESTAMP "
+                    "WHERE event_id = ? AND uplink_forwarded_at IS NULL",
+                    (event_id,),
+                )
+            return cur.rowcount == 1
+        except sqlite3.Error as exc:
+            logger.error("DB uplink update failed for %s: %s", event_id, exc)
+            return False
+
+    def uplink_stats(self) -> Dict[str, Any]:
+        try:
+            with self._connect() as conn:
+                backlog = conn.execute(
+                    "SELECT COUNT(*) FROM events WHERE uplink_forwarded_at IS NULL"
+                ).fetchone()[0]
+                last_up = conn.execute(
+                    "SELECT MAX(uplink_forwarded_at) FROM events"
+                ).fetchone()[0]
+            return {
+                "uplink_backlog": int(backlog),
+                "last_uplinked_at": _utc_sqlite_to_kst_iso(last_up),
+            }
+        except sqlite3.Error as exc:
+            logger.error("DB uplink_stats query failed: %s", exc)
+            return {"uplink_backlog": -1, "last_uplinked_at": None}
+
     def clear_snapshots(self, paths: List[str]) -> bool:
         try:
-            with connect(self.db_path) as conn:
+            with self._connect() as conn:
                 conn.executemany(
                     "UPDATE events SET snapshot_path = NULL WHERE snapshot_path = ?",
                     [(p,) for p in paths],
@@ -99,7 +153,7 @@ class EventRepository:
 
     def publish_stats(self) -> dict:
         try:
-            with connect(self.db_path) as conn:
+            with self._connect() as conn:
                 unpub = conn.execute(
                     "SELECT COUNT(*) FROM events WHERE mqtt_published_at IS NULL"
                 ).fetchone()[0]

@@ -47,7 +47,8 @@
   "captured_at": "2026-12-17T10:05:07.878+09:00",
   "inference_ms": 59.8,
   "snapshot_path": "data/events/2026/12/17/628af9d6-ec98-436c-b706-e372ed10d1bc.jpg",
-  "status": "new"
+  "status": "new",
+  "source": "camera"
 }
 ```
 

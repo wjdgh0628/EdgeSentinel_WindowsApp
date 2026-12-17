@@ -34,14 +34,14 @@ EdgeSentinel/
 ├── ai_engine/             # camera.py, detector.py, npu_adapter.py, main.py
 ├── event_manager/         # event_filter.py, event_manager.py, snapshot_manager.py, publisher.py, spool.py
 ├── database/              # models.py, db.py, event_repository.py
-├── system_monitor/        # metrics.py, health.py, retention.py, main.py
+├── system_monitor/        # metrics.py, health.py, diagnostics.py, retention.py, main.py
 ├── recovery_manager/      # policy.py, main.py
-├── iot_gateway/           # mqtt_client.py
+├── iot_gateway/           # mqtt_client.py, status.py
 ├── deploy/                # edgesentinel-{ai,monitor,recovery}.service
 ├── config/config.yaml     # 단일 설정 파일
 ├── scripts/               # init_db, inspect_events, collect_calib, verify_npu_detector, verify_mqtt
-├── tests/                 # 단위 테스트(23개) + 실기기 통합 테스트(2개)
-├── docs/                  # mqtt_topics.md, model_card.md, week2_results.md, week3_results.md
+├── tests/                 # 단위 테스트(45개) + 실기기 통합 테스트(2개)
+├── docs/                  # mqtt_topics.md, model_card.md, week2_results.md, week3_results.md, week4_results.md
 └── requirements.txt
 ```
 
@@ -69,8 +69,8 @@ sudo systemctl reset-failed edgesentinel-ai && sudo systemctl start edgesentinel
 ## 4. 테스트 실행
 
 ```bash
-# 단위 테스트 (Mock 기반 — 23/23 통과)
-python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py -v
+# 단위 테스트 (Mock 기반 — 45/45 통과)
+python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py -v
 
 # 실기기 통합 테스트 (서비스 중지 상태에서 실행)
 python3 -m unittest tests/test_hardware_integration.py -v
@@ -82,3 +82,4 @@ python3 -m unittest tests/test_hardware_integration.py -v
 - YOLO26n 모델 카드 및 양자화 비교: [docs/model_card.md](docs/model_card.md)
 - 2주차 실측 결과 (30분 연속 실행 포함): [docs/week2_results.md](docs/week2_results.md)
 - 3주차 실측 및 장애 복구 결과: [docs/week3_results.md](docs/week3_results.md)
+- 4주차 진행 및 검증 결과: [docs/week4_results.md](docs/week4_results.md)

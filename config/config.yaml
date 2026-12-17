@@ -34,6 +34,7 @@ storage:
   db_path: "data/edgesentinel.db"
   snapshot_dir: "data/events"
   jpeg_quality: 90
+  busy_timeout_sec: 5.0
 
 mqtt:
   enabled: true

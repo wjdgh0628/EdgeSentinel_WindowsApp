@@ -228,7 +228,10 @@ def main() -> int:
         st_cfg.get("snapshot_dir", "data/events"),
         st_cfg.get("jpeg_quality", 90),
     )
-    repo = EventRepository(PROJECT_ROOT / st_cfg.get("db_path", "data/edgesentinel.db"))
+    repo = EventRepository(
+        PROJECT_ROOT / st_cfg.get("db_path", "data/edgesentinel.db"),
+        busy_timeout_sec=float(st_cfg.get("busy_timeout_sec", 5.0)),
+    )
     spool = EventSpool(PROJECT_ROOT / "data" / "spool")
     publisher: Optional[EventPublisher] = None
     if mqtt_client is not None:
