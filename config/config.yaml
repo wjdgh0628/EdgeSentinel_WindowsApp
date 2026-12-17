@@ -12,7 +12,7 @@ camera:
 
 detector:
   backend: "deepx"
-  model_path: "/home/orangepi/models/yolo26n_w2_deepx_model"
+  model_path: "/home/orangepi/models/yolo26n_w3_deepx_model"
   confidence: 0.25
   image_size: 640
   require_npu: true
