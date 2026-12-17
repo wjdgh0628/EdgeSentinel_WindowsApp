@@ -1,7 +1,7 @@
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional
 
 from database.models import Event
 from .event_filter import EventFilter
@@ -17,20 +17,33 @@ class EventManager:
         event_filter: EventFilter,
         min_confidence: float = 0.5,
         classes: Optional[Iterable[str]] = None,
+        class_thresholds: Optional[Dict[str, float]] = None,
     ) -> None:
         self.camera_id = camera_id
         self.event_filter = event_filter
-        self.min_confidence = min_confidence
+        self.min_confidence = float(min_confidence)
         self.classes = set(classes) if classes else None
+        self.class_thresholds = (
+            {str(k): float(v) for k, v in class_thresholds.items()} if class_thresholds else {}
+        )
         self.created_count = 0
         self.suppressed_count = 0
+
+    def threshold_for(self, class_name: str) -> float:
+        return self.class_thresholds.get(class_name, self.min_confidence)
 
     def process(self, detections: List[dict], inference_ms: float) -> List[Event]:
         in_class = [
             d for d in detections if self.classes is None or d["class_name"] in self.classes
         ]
-        eligible_count = sum(1 for d in in_class if d["confidence"] >= self.min_confidence)
-        fresh = self.event_filter.filter(in_class, min_confidence=self.min_confidence)
+        eligible_count = sum(
+            1 for d in in_class if d["confidence"] >= self.threshold_for(d["class_name"])
+        )
+        fresh = self.event_filter.filter(
+            in_class,
+            min_confidence=self.min_confidence,
+            class_thresholds=self.class_thresholds,
+        )
         self.suppressed_count += eligible_count - len(fresh)
         logger.debug(
             "detections=%d in_class=%d eligible=%d new=%d",

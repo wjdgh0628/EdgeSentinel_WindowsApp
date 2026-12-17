@@ -58,5 +58,45 @@ class TestEventManager(unittest.TestCase):
         self.assertEqual(m.suppressed_count, 1)
 
 
+    def test_different_classes_same_bbox_are_suppressed_independently(self):
+        now = 0.0
+        m = EventManager(
+            "cam-01",
+            EventFilter(cooldown_sec=10.0, clock=lambda: now),
+            min_confidence=0.5,
+            classes=["person", "bicycle", "car"],
+        )
+        p = {"class_name": "person", "confidence": 0.8, "bbox": [0, 0, 100, 100]}
+        b = {"class_name": "bicycle", "confidence": 0.75, "bbox": [0, 0, 100, 100]}
+        ev1 = m.process([p, b], 10.0)
+        self.assertEqual({e.class_name for e in ev1}, {"person", "bicycle"})
+        now = 3.0
+        self.assertEqual(m.process([p, b], 10.0), [])
+        self.assertEqual(m.created_count, 2)
+        self.assertEqual(m.suppressed_count, 2)
+
+    def test_per_class_confidence_thresholds(self):
+        now = 0.0
+        m = EventManager(
+            "cam-01",
+            EventFilter(cooldown_sec=10.0, clock=lambda: now),
+            min_confidence=0.5,
+            classes=["person", "bicycle", "car"],
+            class_thresholds={"person": 0.5, "car": 0.35},
+        )
+        car_ok = {"class_name": "car", "confidence": 0.40, "bbox": [10, 10, 80, 80]}
+        person_low = {"class_name": "person", "confidence": 0.45, "bbox": [100, 10, 180, 120]}
+        bike_low = {"class_name": "bicycle", "confidence": 0.45, "bbox": [200, 10, 280, 120]}
+        ev1 = m.process([car_ok, person_low, bike_low], 10.0)
+        self.assertEqual([e.class_name for e in ev1], ["car"])
+        self.assertEqual(m.suppressed_count, 0)
+
+        now = 2.0
+        person_ok = {"class_name": "person", "confidence": 0.55, "bbox": [100, 10, 180, 120]}
+        ev2 = m.process([car_ok, person_ok], 10.0)
+        self.assertEqual([e.class_name for e in ev2], ["person"])
+        self.assertEqual(m.created_count, 2)
+        self.assertEqual(m.suppressed_count, 1)
+
 if __name__ == "__main__":
     unittest.main()

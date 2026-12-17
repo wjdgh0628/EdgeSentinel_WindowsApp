@@ -20,7 +20,11 @@ detector:
 
 events:
   min_confidence: 0.5
-  classes: ["person"]
+  classes: ["person", "bicycle", "car"]
+  class_thresholds:
+    person: 0.5
+    bicycle: 0.45
+    car: 0.45
   cooldown_sec: 10.0
   iou_threshold: 0.3
   topic: "edgesentinel/ai/event"

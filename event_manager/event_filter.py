@@ -1,5 +1,5 @@
 import time
-from typing import Callable, List, Sequence
+from typing import Callable, Dict, List, Optional, Sequence
 
 
 def iou(a: Sequence[int], b: Sequence[int]) -> float:
@@ -24,14 +24,24 @@ class EventFilter:
         self._clock = clock
         self._active: List[dict] = []  # {class_name, bbox, last_seen, emitted}
 
-    def filter(self, detections: List[dict], min_confidence: float = 0.0) -> List[dict]:
+    def filter(
+        self,
+        detections: List[dict],
+        min_confidence: float = 0.0,
+        class_thresholds: Optional[Dict[str, float]] = None,
+    ) -> List[dict]:
         now = self._clock()
         self._active = [a for a in self._active if now - a["last_seen"] < self.cooldown_sec]
         ordered = sorted(detections, key=lambda d: d["confidence"], reverse=True)
         unmatched = list(self._active)
         new = []
         for det in ordered:
-            qualifies = det["confidence"] >= min_confidence
+            threshold = (
+                float(class_thresholds[det["class_name"]])
+                if class_thresholds and det["class_name"] in class_thresholds
+                else float(min_confidence)
+            )
+            qualifies = det["confidence"] >= threshold
             best = max(
                 (a for a in unmatched if a["class_name"] == det["class_name"]),
                 key=lambda a: iou(a["bbox"], det["bbox"]),

@@ -227,6 +227,7 @@ def main() -> int:
         EventFilter(ev_cfg.get("cooldown_sec", 10.0), ev_cfg.get("iou_threshold", 0.3)),
         ev_cfg.get("min_confidence", 0.5),
         ev_cfg.get("classes"),
+        ev_cfg.get("class_thresholds"),
     )
     snapshots = SnapshotManager(
         PROJECT_ROOT,
