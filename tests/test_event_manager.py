@@ -98,5 +98,18 @@ class TestEventManager(unittest.TestCase):
         self.assertEqual(m.created_count, 2)
         self.assertEqual(m.suppressed_count, 1)
 
+    def test_event_type_mapping_and_priority(self):
+        from event_manager.event_manager import event_type_for, event_type_for_classes
+
+        self.assertEqual(event_type_for("person"), "person_detected")
+        for v in ("bicycle", "car", "motorcycle", "bus", "truck"):
+            self.assertEqual(event_type_for(v), "vehicle_detected")
+        self.assertEqual(event_type_for("laptop"), "object_detected")
+
+        self.assertEqual(event_type_for_classes([]), "no_detection")
+        self.assertEqual(event_type_for_classes(["laptop"]), "object_detected")
+        self.assertEqual(event_type_for_classes(["laptop", "car"]), "vehicle_detected")
+        self.assertEqual(event_type_for_classes(["car", "person"]), "person_detected")
+
 if __name__ == "__main__":
     unittest.main()

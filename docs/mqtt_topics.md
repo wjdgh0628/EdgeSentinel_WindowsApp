@@ -30,6 +30,8 @@
 }
 ```
 
+- `event_type` 매핑(우선순위 `person > vehicle > object`): `person` → `person_detected`, `bicycle`/`car`/`motorcycle`/`bus`/`truck` → `vehicle_detected`, 나머지 → `object_detected`, 미탐지 → `no_detection`.
+
 ## 2. 이벤트 JSON (`edgesentinel/ai/event`)
 
 ```json
@@ -70,16 +72,15 @@
 
 ```json
 {
-  "timestamp": "2026-12-17T14:25:00+09:00",
+  "timestamp": "2026-12-17T14:46:15+09:00",
   "monitor": "online",
   "status": "ok",
   "ai_engine": "ok",
-  "instance_id": "79cd57fbae72",
+  "instance_id": "e809e7207ffc",
   "components": {
-    "ai_engine": "ok",
     "npu": {"status": "ok", "device_present": true, "cli_ok": true, "detail": "DX-M1 ready"},
     "camera": {"status": "ok", "device": "/dev/video0", "present": true, "name": "ABKO APC925 QHD WEBCAM: ABKO AP", "frames_fresh": true},
-    "disk": {"status": "ok", "percent": 30.2},
+    "disk": {"status": "ok", "percent": 30.4},
     "mqtt": {"status": "ok", "connected": true}
   }
 }
@@ -94,7 +95,11 @@
 }
 ```
 
+- **`status` vs `ai_engine` 차이:**
+  - `ai_engine`: heartbeat 기반 `evaluate()` 결과 그대로(`starting`/`ok`/`degraded`/`stalled`/`unknown`)를 나타냅니다.
+  - `status`: `ai_engine`과 `components`(`npu`, `camera`, `disk`, `mqtt`)를 종합한 전체 장치 상태입니다. `npu.status`가 `"unknown"`(CLI 미설치)인 경우에는 `degraded`로 올리지 않으며, 장치 노드 부재 또는 CLI 실패 시에만 `degraded`가 됩니다.
 - `recovery_manager`는 `ai_engine` 루프 정지(`stalled`)일 때만 재시작을 수행하며, `npu`/`camera`/`disk`/`mqtt` 장애로 인한 `degraded` 상태에서는 불필요한 재시작을 하지 않습니다.
+- 브로커 장애 시 상태는 `/dev/shm` 파일(`/dev/shm/edgesentinel/health.json`, `/dev/shm/edgesentinel/gateway_status.json`)과 journal로 확인합니다.
 
 ## 5. 복구 이벤트 JSON (`edgesentinel/system/recovery`)
 
@@ -113,16 +118,18 @@
 
 ## 6. 게이트웨이 상태 JSON (`edgesentinel/gateway/status`, retain=true)
 
+`gateway/status`는 `system_monitor` 프로세스가 발행한다. LWT `offline`은 모니터 프로세스 종료를 뜻한다.
+
 정상 동작 시 (5초 주기 발행):
 
 ```json
 {
-  "timestamp": "2026-12-17T14:25:00+09:00",
+  "timestamp": "2026-12-17T14:46:15+09:00",
   "status": "online",
   "broker_connected": true,
   "unpublished_count": 0,
   "spool_count": 0,
-  "last_published_at": "2026-12-17 05:12:34"
+  "last_published_at": "2026-12-17T14:46:12+09:00"
 }
 ```
 
@@ -134,3 +141,5 @@
   "broker_connected": false
 }
 ```
+
+- `last_published_at`: SQLite `CURRENT_TIMESTAMP`(UTC)를 KST ISO 8601(`+09:00`)로 변환해 발행합니다.

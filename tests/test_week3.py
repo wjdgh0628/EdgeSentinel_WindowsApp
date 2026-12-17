@@ -260,6 +260,7 @@ class TestWeek3(unittest.TestCase):
         ok_cam = {"status": "ok"}
         ok_mqtt = {"status": "ok"}
         self.assertEqual(aggregate_health("ok", 40.0, ok_npu, ok_cam, ok_mqtt), "ok")
+        self.assertEqual(aggregate_health("ok", 40.0, {"status": "unknown"}, ok_cam, ok_mqtt), "ok")
         self.assertEqual(aggregate_health("ok", 40.0, {"status": "error"}, ok_cam, ok_mqtt), "degraded")
         self.assertEqual(aggregate_health("ok", 40.0, ok_npu, {"status": "missing"}, ok_mqtt), "degraded")
         self.assertEqual(aggregate_health("ok", 95.0, ok_npu, ok_cam, ok_mqtt), "degraded")
@@ -318,7 +319,56 @@ class TestWeek3(unittest.TestCase):
         s2 = build_gateway_status(repo, spool_dir, True, "2026-12-17T14:25:05+09:00")
         self.assertEqual(s2["unpublished_count"], 0)
         self.assertIsNotNone(s2["last_published_at"])
+        self.assertIn("+09:00", s2["last_published_at"])
         self.assertEqual(GATEWAY_WILL_PAYLOAD, {"status": "offline", "broker_connected": False})
+
+    def test_npu_checker_caches_cli_for_60s_and_invalidates_on_failure(self):
+        import subprocess
+        from system_monitor.diagnostics import NpuChecker
+
+        fake_npu = self.root / "dxrt0"
+        fake_npu.write_text("", encoding="utf-8")
+        now = 0.0
+        calls = []
+
+        def ok_runner(cmd):
+            calls.append(now)
+            return subprocess.CompletedProcess(cmd, 0, stdout="* Device 0: M1\n", stderr="")
+
+        checker = NpuChecker(fake_npu, cli_interval_sec=60.0, cli_runner=ok_runner, clock=lambda: now)
+        for now in (0.0, 10.0, 30.0, 59.0):
+            res = checker.check()
+            self.assertEqual(res["status"], "ok")
+        self.assertEqual(len(calls), 1)
+
+        now = 60.0
+        self.assertEqual(checker.check()["status"], "ok")
+        self.assertEqual(len(calls), 2)
+
+        # CLI failure must drop cache so next call retries immediately
+        def fail_runner(cmd):
+            calls.append(now)
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="err")
+
+        checker._cli_runner = fail_runner
+        now = 120.0
+        self.assertEqual(checker.check()["status"], "error")
+        self.assertEqual(len(calls), 3)
+        now = 125.0
+        self.assertEqual(checker.check()["status"], "error")
+        self.assertEqual(len(calls), 4)
+
+        # Missing CLI -> unknown (not error) when device node exists
+        no_cli = NpuChecker(fake_npu, cli_interval_sec=60.0, clock=lambda: 0.0, which_fn=lambda _: None)
+        res_unknown = no_cli.check()
+        self.assertEqual(res_unknown["status"], "unknown")
+        self.assertEqual(res_unknown["detail"], "cli not found")
+
+    def test_utc_sqlite_to_kst_iso(self):
+        from iot_gateway.status import utc_sqlite_to_kst_iso
+
+        self.assertEqual(utc_sqlite_to_kst_iso("2026-12-17 05:30:07"), "2026-12-17T14:30:07+09:00")
+        self.assertIsNone(utc_sqlite_to_kst_iso(None))
 
 if __name__ == "__main__":
     unittest.main()

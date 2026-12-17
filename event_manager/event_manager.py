@@ -9,6 +9,27 @@ from .event_filter import EventFilter
 logger = logging.getLogger(__name__)
 KST = timezone(timedelta(hours=9))
 
+VEHICLE_CLASSES = frozenset({"bicycle", "car", "motorcycle", "bus", "truck"})
+
+
+def event_type_for(class_name: str) -> str:
+    if class_name == "person":
+        return "person_detected"
+    if class_name in VEHICLE_CLASSES:
+        return "vehicle_detected"
+    return "object_detected"
+
+
+def event_type_for_classes(classes: Iterable[str]) -> str:
+    cls_set = set(classes)
+    if not cls_set:
+        return "no_detection"
+    if "person" in cls_set:
+        return "person_detected"
+    if cls_set & VEHICLE_CLASSES:
+        return "vehicle_detected"
+    return "object_detected"
+
 
 class EventManager:
     def __init__(
@@ -58,7 +79,7 @@ class EventManager:
         for d in fresh:
             event = Event(
                 event_id=str(uuid.uuid4()),
-                event_type="person_detected" if d["class_name"] == "person" else "object_detected",
+                event_type=event_type_for(d["class_name"]),
                 class_name=d["class_name"],
                 confidence=d["confidence"],
                 bbox=list(d["bbox"]),

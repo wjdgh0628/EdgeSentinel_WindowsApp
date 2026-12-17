@@ -73,3 +73,17 @@ python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_we
 5. **전체 단위 테스트 및 연속 동작 확인:**
    - 단위 테스트 (`test_resilience`, `test_event_*`, `test_week3`): **36/36 통과 (`0.115s`)**
    - 보완 직후 추가 30분 연속 실행: 직전 `13:00 ~ 13:30 KST` 30분 실행을 이미 완료해 **사용자 결정으로 생략** (보완 후 서비스 3종 기동 및 샘플 #0 `14:32:46 KST` `PID 5594`, `NRestarts=0`, `RSS 694.0 MB`, `frames=1418`, `unpublished=0`, `spool=0` 확인)
+
+## 6. 2차 보완 (커밋 `ebf02a9` 이후, 2026-12-17)
+
+- **적용 사항:**
+  1. `NpuChecker`로 `/dev/dxrt0`는 매 루프 확인하되 `dxcli -s` 결과는 60초 캐시(실패 시 즉시 캐시 폐기, CLI 미설치 시 `unknown`으로 두고 `degraded` 미승격)
+  2. 매 루프 `/dev/shm/edgesentinel/health.json`, `/dev/shm/edgesentinel/gateway_status.json` 원자적 기록, `components.mqtt` 상태 변경 시에만 로그 기록
+  3. `health`의 `ai_engine`을 `evaluate()` 원본 값으로 복원(`status`만 전체 상태, 중복 `components.ai_engine` 제거)
+  4. `coco128_holdout.yaml`(보정 42장 제외 86장)로 W2 vs W3 각 3회 재비교 — 정확도(`all` `0.498` vs `0.498`, `person` `0.567` vs `0.566`) 및 추론 시간(`58.23 ms` [`55.5~61.3`] vs `58.20 ms` [`56.9~60.4`]) 모두 **동등** (`docs/model_card.md` 반영)
+  5. `last_published_at` KST ISO 8601(`+09:00`) 변환, `event_type_for()`/`event_type_for_classes()`(`person > vehicle > object`), `check_camera`의 `device_index`를 `config.yaml`에서 로드
+- **단위 테스트:** `python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py -v` — **39/39 통과 (`0.110s`)**
+- **짧은 실기기 검증 결과:**
+  1. 브로커 중지(`14:46:20 KST`): `/dev/shm/edgesentinel/health.json`에 `"status": "degraded"`, `"ai_engine": "ok"`, `"components.mqtt": {"status": "disconnected", "connected": false}` 및 `gateway_status.json`에 `"broker_connected": false` 기록 확인; `journalctl`에 상태 변화 1회만 WARNING 기록 → 브로커 재시작 후 첫 `health` 메시지(`14:46:27 KST`)에서 `"status": "ok"`, `"ai_engine": "ok"` 복귀 확인
+  2. 정상 `health` 메시지(`14:46:15 KST`): `"ai_engine": "ok"`, `"status": "ok"`, `gateway/status` `"last_published_at": "2026-12-17T14:46:12+09:00"` 확인
+  3. `dxcli` 호출 주기(`journalctl -u edgesentinel-monitor`): `14:45:19 KST` → `14:46:20 KST` (`+60.2s`) → `14:47:24 KST` (`+64.4s`) — 약 60초 간격 확인

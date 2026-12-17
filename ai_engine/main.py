@@ -20,7 +20,7 @@ from ai_engine.detector import Detection
 from ai_engine.npu_adapter import NpuDetector
 from database.event_repository import EventRepository
 from event_manager.event_filter import EventFilter
-from event_manager.event_manager import EventManager
+from event_manager.event_manager import EventManager, event_type_for_classes
 from event_manager.publisher import EventPublisher
 from event_manager.snapshot_manager import SnapshotManager
 from event_manager.spool import EventSpool
@@ -59,13 +59,7 @@ def build_event_payload(
     detections: List[Detection],
     inference_ms: float,
 ) -> Dict[str, Any]:
-    classes = {d["class_name"] for d in detections}
-    if "person" in classes:
-        event_type = "person_detected"
-    elif detections:
-        event_type = "object_detected"
-    else:
-        event_type = "no_detection"
+    event_type = event_type_for_classes(d["class_name"] for d in detections)
 
     return {
         "device_id": device_id,

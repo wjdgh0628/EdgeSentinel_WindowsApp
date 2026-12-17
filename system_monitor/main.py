@@ -1,8 +1,13 @@
+import json
 import logging
+import os
 import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any, Dict
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -10,16 +15,46 @@ sys.path.insert(0, str(ROOT))
 from database.event_repository import EventRepository
 from iot_gateway.mqtt_client import MqttClient, TOPICS
 from iot_gateway.status import GATEWAY_WILL_PAYLOAD, build_gateway_status
-from system_monitor.diagnostics import aggregate_health, check_camera, check_mqtt, check_npu
+from system_monitor.diagnostics import (
+    DEFAULT_NPU_CLI_INTERVAL_SEC,
+    NpuChecker,
+    aggregate_health,
+    check_camera,
+    check_mqtt,
+)
 from system_monitor.health import evaluate, read_heartbeat
 from system_monitor.metrics import collect, read_cpu_times
 from system_monitor.retention import cleanup_snapshots
 
 KST = timezone(timedelta(hours=9))
+SHM_DIR = Path("/dev/shm/edgesentinel")
+HEARTBEAT_PATH = SHM_DIR / "heartbeat.json"
+HEALTH_SHM_PATH = SHM_DIR / "health.json"
+GATEWAY_SHM_PATH = SHM_DIR / "gateway_status.json"
+
+
+def write_json_atomic(path: Path, payload: Dict[str, Any]) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def load_monitor_config(config_path: Path) -> Dict[str, Any]:
+    try:
+        with config_path.open("r", encoding="utf-8") as f:
+            return yaml.safe_load(f) or {}
+    except OSError:
+        return {}
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+    cfg = load_monitor_config(ROOT / "config" / "config.yaml")
+    camera_index = int(cfg.get("camera", {}).get("device_index", 0))
+    npu_cli_interval = float(cfg.get("monitor", {}).get("npu_cli_interval_sec", DEFAULT_NPU_CLI_INTERVAL_SEC))
+
     repo = EventRepository(ROOT / "data" / "edgesentinel.db")
     spool_dir = ROOT / "data" / "spool"
     mqtt = MqttClient(
@@ -30,9 +65,11 @@ def main() -> None:
         client_id="edgesentinel-gateway-status",
         will=(TOPICS["gateway_status"], GATEWAY_WILL_PAYLOAD),
     )
-    heartbeat = Path("/dev/shm/edgesentinel/heartbeat.json")
+    npu_checker = NpuChecker(cli_interval_sec=npu_cli_interval)
     prev = read_cpu_times()
     next_cleanup = 0.0
+    prev_mqtt_status = None
+
     while True:
         time.sleep(5.0)
         mqtt.ensure_connected()
@@ -40,49 +77,49 @@ def main() -> None:
         now_mono = time.monotonic()
         metrics, prev = collect(prev, ROOT)
         stamp = datetime.now(KST).isoformat(timespec="seconds")
-        hb = read_heartbeat(heartbeat)
+        hb = read_heartbeat(HEARTBEAT_PATH)
         ai_status = evaluate(hb, now_mono)
-        npu_diag = check_npu()
-        cam_diag = check_camera(device_index=0, hb=hb, now=now_mono)
+        npu_diag = npu_checker.check()
+        cam_diag = check_camera(device_index=camera_index, hb=hb, now=now_mono)
         mqtt_diag = check_mqtt(mqtt)
         overall = aggregate_health(ai_status, metrics["disk_percent"], npu_diag, cam_diag, mqtt_diag)
 
-        if overall != "ok":
-            logging.warning(
-                "Health=%s (ai=%s npu=%s camera=%s disk=%.1f%% mqtt=%s)",
-                overall,
-                ai_status,
-                npu_diag["status"],
-                cam_diag["status"],
-                metrics["disk_percent"],
-                mqtt_diag["status"],
-            )
+        if mqtt_diag["status"] != prev_mqtt_status:
+            if mqtt_diag["status"] != "ok":
+                logging.warning("MQTT broker status changed: %s -> %s", prev_mqtt_status, mqtt_diag["status"])
+            elif prev_mqtt_status is not None:
+                logging.info("MQTT broker status recovered: %s -> ok", prev_mqtt_status)
+            prev_mqtt_status = mqtt_diag["status"]
 
-        mqtt.publish_json(TOPICS["metrics"], {"timestamp": stamp, **metrics}, qos=0)
-        mqtt.publish_json(
-            TOPICS["health"],
-            {
-                "timestamp": stamp,
-                "monitor": "online",
-                "status": overall,
-                "ai_engine": overall,
-                "instance_id": hb.get("instance_id") if hb else None,
-                "components": {
-                    "ai_engine": ai_status,
-                    "npu": npu_diag,
-                    "camera": cam_diag,
-                    "disk": {
-                        "status": "degraded" if metrics["disk_percent"] >= 90 else "ok",
-                        "percent": metrics["disk_percent"],
-                    },
-                    "mqtt": mqtt_diag,
+        health_payload = {
+            "timestamp": stamp,
+            "monitor": "online",
+            "status": overall,
+            "ai_engine": ai_status,
+            "instance_id": hb.get("instance_id") if hb else None,
+            "components": {
+                "npu": npu_diag,
+                "camera": cam_diag,
+                "disk": {
+                    "status": "degraded" if metrics["disk_percent"] >= 90 else "ok",
+                    "percent": metrics["disk_percent"],
                 },
+                "mqtt": mqtt_diag,
             },
-            retain=True,
-        )
-
+        }
         gw_payload = build_gateway_status(repo, spool_dir, gw_mqtt.is_connected, stamp)
-        gw_mqtt.publish_json(TOPICS["gateway_status"], gw_payload, qos=1, retain=True)
+
+        try:
+            write_json_atomic(HEALTH_SHM_PATH, health_payload)
+            write_json_atomic(GATEWAY_SHM_PATH, gw_payload)
+        except OSError as exc:
+            logging.warning("Failed to write /dev/shm status files: %s", exc)
+
+        if mqtt.is_connected:
+            mqtt.publish_json(TOPICS["metrics"], {"timestamp": stamp, **metrics}, qos=0)
+            mqtt.publish_json(TOPICS["health"], health_payload, retain=True)
+        if gw_mqtt.is_connected:
+            gw_mqtt.publish_json(TOPICS["gateway_status"], gw_payload, qos=1, retain=True)
 
         if now_mono >= next_cleanup:
             removed = cleanup_snapshots(ROOT, "data/events", max_age_days=7, max_total_mb=2000, repo=repo)
