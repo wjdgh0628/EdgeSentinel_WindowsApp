@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT))
 
 from database.event_repository import EventRepository
 from iot_gateway.mqtt_client import MqttClient, TOPICS
+from iot_gateway.shm import write_json_atomic
 from iot_gateway.status import GATEWAY_WILL_PAYLOAD, build_gateway_status
 from system_monitor.diagnostics import (
     DEFAULT_NPU_CLI_INTERVAL_SEC,
@@ -31,14 +32,6 @@ SHM_DIR = Path("/dev/shm/edgesentinel")
 HEARTBEAT_PATH = SHM_DIR / "heartbeat.json"
 HEALTH_SHM_PATH = SHM_DIR / "health.json"
 GATEWAY_SHM_PATH = SHM_DIR / "gateway_status.json"
-
-
-def write_json_atomic(path: Path, payload: Dict[str, Any]) -> None:
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
 
 
 def load_monitor_config(config_path: Path) -> Dict[str, Any]:

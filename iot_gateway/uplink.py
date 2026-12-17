@@ -34,6 +34,7 @@ class UplinkBridge:
         self._acked_unmarked: Dict[str, None] = {}
         self._tokens = float(self.max_per_sec) if self.max_per_sec > 0 else float("inf")
         self._last_refill = self._clock()
+        self._was_connected = bool(self.mqtt.is_connected)
 
         self.sent_count = 0
         self.confirmed_count = 0
@@ -62,6 +63,14 @@ class UplinkBridge:
 
     def poll(self) -> None:
         now = self._clock()
+        connected = bool(self.mqtt.is_connected)
+
+        if connected and not self._was_connected:
+            # Reset pending sent_ts upon reconnect so offline time never counts toward ACK timeout
+            for eid, (info, _) in list(self._pending.items()):
+                self._pending[eid] = (info, now)
+        self._was_connected = connected
+
         for event_id in list(self._acked_unmarked):
             if self.repo.mark_uplinked(event_id):
                 del self._acked_unmarked[event_id]
@@ -72,7 +81,7 @@ class UplinkBridge:
                 self.confirmed_count += 1
                 if not self.repo.mark_uplinked(event_id):
                     self._record_acked_unmarked(event_id)
-            elif (now - sent_ts) >= self.ack_timeout_sec:
+            elif connected and (now - sent_ts) >= self.ack_timeout_sec:
                 del self._pending[event_id]
                 self.timeout_count += 1
                 logger.warning("Uplink PUBACK timeout for %s after %.1fs", event_id, now - sent_ts)

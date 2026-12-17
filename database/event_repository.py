@@ -117,7 +117,16 @@ class EventRepository:
                     "WHERE event_id = ? AND uplink_forwarded_at IS NULL",
                     (event_id,),
                 )
-            return cur.rowcount == 1
+                if cur.rowcount == 1:
+                    return True
+                row = conn.execute(
+                    "SELECT uplink_forwarded_at IS NOT NULL FROM events WHERE event_id = ?",
+                    (event_id,),
+                ).fetchone()
+                if row and row[0]:
+                    logger.debug("Event %s already marked uplinked", event_id)
+                    return True
+            return False
         except sqlite3.Error as exc:
             logger.error("DB uplink update failed for %s: %s", event_id, exc)
             return False

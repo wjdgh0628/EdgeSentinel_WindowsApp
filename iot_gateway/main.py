@@ -16,18 +16,11 @@ if str(ROOT) not in sys.path:
 
 from database.event_repository import EventRepository
 from iot_gateway.mqtt_client import MqttClient
+from iot_gateway.shm import write_json_atomic
 from iot_gateway.uplink import UplinkBridge
 
 KST = timezone(timedelta(hours=9))
 UPLINK_SHM_PATH = Path("/dev/shm/edgesentinel/uplink.json")
-
-
-def write_json_atomic(path: Path, payload: Dict[str, Any]) -> None:
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
 
 
 def load_config(config_path: Path) -> Dict[str, Any]:
@@ -59,7 +52,7 @@ def main() -> int:
         last_write = 0.0
         while running:
             now = time.monotonic()
-            if now - last_write >= 60.0 or last_write == 0.0:
+            if now - last_write >= 10.0 or last_write == 0.0:
                 stamp = datetime.now(KST).isoformat(timespec="seconds")
                 try:
                     write_json_atomic(UPLINK_SHM_PATH, {"timestamp": stamp, "uplink_enabled": False})

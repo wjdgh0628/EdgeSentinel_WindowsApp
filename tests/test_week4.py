@@ -75,7 +75,13 @@ class TestWeek4Day1Migration(unittest.TestCase):
         repo = EventRepository(self.db_path)
         repo.save(make_event("e1", "2026-12-17T10:00:01+09:00"))
         self.assertTrue(repo.mark_uplinked("e1"))
-        self.assertFalse(repo.mark_uplinked("e1"))
+        with connect(self.db_path) as conn:
+            ts1 = conn.execute("SELECT uplink_forwarded_at FROM events WHERE event_id='e1'").fetchone()[0]
+        self.assertTrue(repo.mark_uplinked("e1"))
+        with connect(self.db_path) as conn:
+            ts2 = conn.execute("SELECT uplink_forwarded_at FROM events WHERE event_id='e1'").fetchone()[0]
+        self.assertEqual(ts1, ts2)
+        self.assertFalse(repo.mark_uplinked("missing-id"))
         self.assertEqual(repo.pending_uplink(), [])
 
     def test_uplink_stats_backlog_and_kst_iso(self):
@@ -329,6 +335,51 @@ class TestWeek4Day1Migration(unittest.TestCase):
         self.assertTrue(s_ok["uplink_connected"])
         self.assertEqual(s_ok["uplink_backlog"], 1)
         self.assertEqual(s_ok["last_uplinked_at"], "2026-12-17T14:59:50+09:00")
+
+    def test_uplink_no_timeout_or_resend_during_disconnect(self):
+        from unittest.mock import MagicMock
+        from iot_gateway.uplink import UplinkBridge
+
+        repo = EventRepository(self.db_path)
+        repo.save(make_event("e1", "2026-12-17T10:00:01+09:00"))
+
+        now = 0.0
+        mqtt = MagicMock()
+        mqtt.is_connected = True
+        info1 = MagicMock()
+        info1.is_published.return_value = False
+        info2 = MagicMock()
+        info2.is_published.return_value = True
+        mqtt.publish_tracked.side_effect = [info1, info2]
+
+        bridge = UplinkBridge(
+            mqtt, repo, "edgesentinel/{device_id}", "orangepi-01", ack_timeout_sec=30.0, clock=lambda: now
+        )
+        bridge.step()
+        self.assertEqual(bridge.sent_count, 1)
+
+        # Disconnect for 60s (> ack_timeout_sec): must NOT time out or re-send
+        mqtt.is_connected = False
+        for now in (20.0, 40.0, 60.0):
+            bridge.step()
+        self.assertEqual(bridge.timeout_count, 0)
+        self.assertEqual(bridge.sent_count, 1)
+
+        # Reconnect at t=60: sent_ts resets to 60 -> no timeout at t=60 or t=89
+        mqtt.is_connected = True
+        bridge.step()
+        self.assertEqual(bridge.timeout_count, 0)
+        self.assertEqual(bridge.sent_count, 1)
+        now = 89.0
+        bridge.step()
+        self.assertEqual(bridge.timeout_count, 0)
+        self.assertEqual(bridge.sent_count, 1)
+
+        # Connected for >= 30s without PUBACK -> times out and resends
+        now = 90.0
+        bridge.step()
+        self.assertEqual(bridge.timeout_count, 1)
+        self.assertEqual(bridge.sent_count, 2)
 
 if __name__ == "__main__":
     unittest.main()
