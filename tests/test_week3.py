@@ -298,5 +298,27 @@ class TestWeek3(unittest.TestCase):
         self.assertEqual(check_npu(fake_npu, cli_runner=lambda cmd: ok_proc)["status"], "ok")
         self.assertEqual(check_npu(fake_npu, cli_runner=lambda cmd: bad_proc)["status"], "error")
 
+    def test_gateway_status_payload_and_lwt(self):
+        from iot_gateway.status import GATEWAY_WILL_PAYLOAD, build_gateway_status
+
+        repo = EventRepository(self.root / "t.db")
+        spool_dir = self.root / "spool"
+        spool_dir.mkdir()
+        (spool_dir / "pending1.json").write_text("{}", encoding="utf-8")
+        repo.save(EVENT)
+
+        s1 = build_gateway_status(repo, spool_dir, True, "2026-12-17T14:25:00+09:00")
+        self.assertEqual(s1["status"], "online")
+        self.assertTrue(s1["broker_connected"])
+        self.assertEqual(s1["unpublished_count"], 1)
+        self.assertEqual(s1["spool_count"], 1)
+        self.assertIsNone(s1["last_published_at"])
+
+        repo.mark_published(EVENT.event_id)
+        s2 = build_gateway_status(repo, spool_dir, True, "2026-12-17T14:25:05+09:00")
+        self.assertEqual(s2["unpublished_count"], 0)
+        self.assertIsNotNone(s2["last_published_at"])
+        self.assertEqual(GATEWAY_WILL_PAYLOAD, {"status": "offline", "broker_connected": False})
+
 if __name__ == "__main__":
     unittest.main()

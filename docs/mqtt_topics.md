@@ -10,7 +10,7 @@
 | `edgesentinel/system/metrics` | 5초 | 0 / 아니오 | `system_monitor` |
 | `edgesentinel/system/health` | 5초 | 1 / **예 (retain, LWT 설정)** | `system_monitor` |
 | `edgesentinel/system/recovery` | 복구 감지/실행 시 | 1 / 아니오 | `recovery_manager` |
-| `edgesentinel/gateway/status` | 추후 예정 | - | `iot_gateway` |
+| `edgesentinel/gateway/status` | 5초 | 1 / **예 (retain, LWT 설정)** | `system_monitor` (`iot_gateway`) |
 
 ## 1. 실시간 탐지 JSON (`edgesentinel/ai/detection`)
 
@@ -70,14 +70,22 @@
 
 ```json
 {
-  "timestamp": "2026-12-17T11:57:22+09:00",
+  "timestamp": "2026-12-17T14:25:00+09:00",
   "monitor": "online",
+  "status": "ok",
   "ai_engine": "ok",
-  "instance_id": "510bae842698"
+  "instance_id": "79cd57fbae72",
+  "components": {
+    "ai_engine": "ok",
+    "npu": {"status": "ok", "device_present": true, "cli_ok": true, "detail": "DX-M1 ready"},
+    "camera": {"status": "ok", "device": "/dev/video0", "present": true, "name": "ABKO APC925 QHD WEBCAM: ABKO AP", "frames_fresh": true},
+    "disk": {"status": "ok", "percent": 30.2},
+    "mqtt": {"status": "ok", "connected": true}
+  }
 }
 ```
 
-`system_monitor` 비정상 종료 시 브로커가 LWT(Last Will and Testament)로 발행하는 메시지:
+`system_monitor` 비정상 종료 시 브로커 LWT:
 
 ```json
 {
@@ -86,8 +94,7 @@
 }
 ```
 
-- `monitor`: `"online"` (모니터 정상 발행) / `"offline"` (`system_monitor` 비정상 종료로 브로커 LWT가 retain 메시지를 덮어씀 — 이 경우 `ai_engine` 상태는 신뢰할 수 없으므로 `"unknown"`)
-- `ai_engine` 상태: `starting` (모델 로딩·초기화 중, 120초 이내) / `ok` / `degraded` (루프는 동작하나 30초 이상 프레임 없음 또는 디스크 ≥ 90%) / `stalled` (루프 30초 이상 정지 또는 시작 단계 120초 초과) / `unknown` (heartbeat 없음)
+- `recovery_manager`는 `ai_engine` 루프 정지(`stalled`)일 때만 재시작을 수행하며, `npu`/`camera`/`disk`/`mqtt` 장애로 인한 `degraded` 상태에서는 불필요한 재시작을 하지 않습니다.
 
 ## 5. 복구 이벤트 JSON (`edgesentinel/system/recovery`)
 
@@ -102,4 +109,28 @@
 }
 ```
 
-- `action`: `dry_run_would_kill` (Dry-run 모드) / `kill_for_restart` (`--enable-kill` 활성화 시 SIGKILL 전송) / `limit_reached` (10분 내 3회 재시작 한도 초과)
+- `action`: `dry_run_would_kill` / `kill_for_restart` / `kill_failed` / `limit_reached`
+
+## 6. 게이트웨이 상태 JSON (`edgesentinel/gateway/status`, retain=true)
+
+정상 동작 시 (5초 주기 발행):
+
+```json
+{
+  "timestamp": "2026-12-17T14:25:00+09:00",
+  "status": "online",
+  "broker_connected": true,
+  "unpublished_count": 0,
+  "spool_count": 0,
+  "last_published_at": "2026-12-17 05:12:34"
+}
+```
+
+비정상 종료 시 브로커 LWT:
+
+```json
+{
+  "status": "offline",
+  "broker_connected": false
+}
+```

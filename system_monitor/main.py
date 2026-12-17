@@ -9,6 +9,7 @@ sys.path.insert(0, str(ROOT))
 
 from database.event_repository import EventRepository
 from iot_gateway.mqtt_client import MqttClient, TOPICS
+from iot_gateway.status import GATEWAY_WILL_PAYLOAD, build_gateway_status
 from system_monitor.diagnostics import aggregate_health, check_camera, check_mqtt, check_npu
 from system_monitor.health import evaluate, read_heartbeat
 from system_monitor.metrics import collect, read_cpu_times
@@ -20,9 +21,14 @@ KST = timezone(timedelta(hours=9))
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     repo = EventRepository(ROOT / "data" / "edgesentinel.db")
+    spool_dir = ROOT / "data" / "spool"
     mqtt = MqttClient(
         client_id="edgesentinel-monitor",
         will=(TOPICS["health"], {"monitor": "offline", "ai_engine": "unknown"}),
+    )
+    gw_mqtt = MqttClient(
+        client_id="edgesentinel-gateway-status",
+        will=(TOPICS["gateway_status"], GATEWAY_WILL_PAYLOAD),
     )
     heartbeat = Path("/dev/shm/edgesentinel/heartbeat.json")
     prev = read_cpu_times()
@@ -30,6 +36,7 @@ def main() -> None:
     while True:
         time.sleep(5.0)
         mqtt.ensure_connected()
+        gw_mqtt.ensure_connected()
         now_mono = time.monotonic()
         metrics, prev = collect(prev, ROOT)
         stamp = datetime.now(KST).isoformat(timespec="seconds")
@@ -73,6 +80,10 @@ def main() -> None:
             },
             retain=True,
         )
+
+        gw_payload = build_gateway_status(repo, spool_dir, gw_mqtt.is_connected, stamp)
+        gw_mqtt.publish_json(TOPICS["gateway_status"], gw_payload, qos=1, retain=True)
+
         if now_mono >= next_cleanup:
             removed = cleanup_snapshots(ROOT, "data/events", max_age_days=7, max_total_mb=2000, repo=repo)
             if removed:

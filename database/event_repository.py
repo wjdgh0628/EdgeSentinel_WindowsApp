@@ -96,3 +96,17 @@ class EventRepository:
         except sqlite3.Error as exc:
             logger.error("DB snapshot cleanup failed: %s", exc)
             return False
+
+    def publish_stats(self) -> dict:
+        try:
+            with connect(self.db_path) as conn:
+                unpub = conn.execute(
+                    "SELECT COUNT(*) FROM events WHERE mqtt_published_at IS NULL"
+                ).fetchone()[0]
+                last_pub = conn.execute(
+                    "SELECT MAX(mqtt_published_at) FROM events"
+                ).fetchone()[0]
+            return {"unpublished_count": int(unpub), "last_published_at": last_pub}
+        except sqlite3.Error as exc:
+            logger.error("DB publish_stats query failed: %s", exc)
+            return {"unpublished_count": -1, "last_published_at": None}
