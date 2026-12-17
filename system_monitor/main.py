@@ -22,6 +22,7 @@ from system_monitor.diagnostics import (
     aggregate_health,
     check_camera,
     check_mqtt,
+    check_sensors,
 )
 from system_monitor.health import evaluate, read_heartbeat
 from system_monitor.metrics import collect, read_cpu_times
@@ -32,6 +33,7 @@ SHM_DIR = Path("/dev/shm/edgesentinel")
 HEARTBEAT_PATH = SHM_DIR / "heartbeat.json"
 HEALTH_SHM_PATH = SHM_DIR / "health.json"
 GATEWAY_SHM_PATH = SHM_DIR / "gateway_status.json"
+SENSORS_SHM_PATH = SHM_DIR / "sensors.json"
 
 
 def load_monitor_config(config_path: Path) -> Dict[str, Any]:
@@ -47,6 +49,7 @@ def main() -> None:
     cfg = load_monitor_config(ROOT / "config" / "config.yaml")
     camera_index = int(cfg.get("camera", {}).get("device_index", 0))
     npu_cli_interval = float(cfg.get("monitor", {}).get("npu_cli_interval_sec", DEFAULT_NPU_CLI_INTERVAL_SEC))
+    sensor_retention_days = int(cfg.get("sensors", {}).get("retention_days", 30))
 
     st_cfg = cfg.get("storage", {})
     repo = EventRepository(
@@ -79,6 +82,7 @@ def main() -> None:
         npu_diag = npu_checker.check()
         cam_diag = check_camera(device_index=camera_index, hb=hb, now=now_mono)
         mqtt_diag = check_mqtt(mqtt)
+        sensors_diag = check_sensors(SENSORS_SHM_PATH)
         overall = aggregate_health(ai_status, metrics["disk_percent"], npu_diag, cam_diag, mqtt_diag)
 
         if mqtt_diag["status"] != prev_mqtt_status:
@@ -102,6 +106,7 @@ def main() -> None:
                     "percent": metrics["disk_percent"],
                 },
                 "mqtt": mqtt_diag,
+                "sensors": sensors_diag,
             },
         }
         gw_payload = build_gateway_status(repo, spool_dir, gw_mqtt.is_connected, stamp)
@@ -122,6 +127,12 @@ def main() -> None:
             removed = cleanup_snapshots(ROOT, "data/events", max_age_days=7, max_total_mb=2000, repo=repo)
             if removed:
                 logging.info("Removed %d old snapshots", len(removed))
+            cutoff_iso = (datetime.now(KST) - timedelta(days=sensor_retention_days)).isoformat(
+                timespec="milliseconds"
+            )
+            deleted_readings = repo.delete_readings_before(cutoff_iso)
+            if deleted_readings:
+                logging.info("Removed %d old sensor readings", deleted_readings)
             next_cleanup = now_mono + 600
 
 

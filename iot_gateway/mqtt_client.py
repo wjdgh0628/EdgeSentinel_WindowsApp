@@ -2,7 +2,7 @@ import json
 import logging
 import threading
 import time
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import paho.mqtt.client as mqtt
 
@@ -51,6 +51,7 @@ class MqttClient:
         self._loop_started = False
         self._last_attempt_ts = 0.0
         self.connect_attempts = 0
+        self._subscriptions: List[Tuple[str, int]] = []
 
         self._client = mqtt.Client(client_id=self.client_id, clean_session=clean_session)
         if username is not None:
@@ -80,6 +81,8 @@ class MqttClient:
         if rc == 0:
             self._connected_event.set()
             logger.info("Connected to MQTT broker %s:%s", self.host, self.port)
+            for topic, qos in self._subscriptions:
+                self._client.subscribe(topic, qos=qos)
         else:
             logger.error("MQTT connection failed with rc=%s", rc)
 
@@ -162,6 +165,8 @@ class MqttClient:
         """Non-blocking periodic retry helper for pipelines running with continue_without_mqtt."""
         if self.is_connected:
             return True
+        if self._loop_started:
+            return False
         now = time.monotonic()
         if (now - self._last_attempt_ts) < self.connect_retry_interval_sec:
             return False
@@ -197,8 +202,13 @@ class MqttClient:
             callback(msg.topic, msg.payload.decode("utf-8", errors="replace"))
 
         effective_qos = self.qos if qos is None else int(qos)
+        entry = (topic, effective_qos)
+        if entry not in self._subscriptions:
+            self._subscriptions.append(entry)
         self._subscribed_event.clear()
         self._client.on_message = _on_message
+        if not self.is_connected:
+            return False
         self._client.subscribe(topic, qos=effective_qos)
         return self._subscribed_event.wait(timeout=timeout)
 

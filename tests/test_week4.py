@@ -381,5 +381,237 @@ class TestWeek4Day1Migration(unittest.TestCase):
         self.assertEqual(bridge.timeout_count, 1)
         self.assertEqual(bridge.sent_count, 2)
 
+
+
+class TestWeek4Sensors(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.tmp.name) / "test.db"
+        self.repo = EventRepository(self.db_path)
+        self.cfg = {
+            "enabled": True,
+            "topic": "edgesentinel/sensor/+/data",
+            "stale_sec": 60,
+            "retention_days": 30,
+            "max_clock_skew_sec": 300,
+            "allowed_types": {
+                "temperature": {"unit": "C", "min": -40, "max": 125},
+                "humidity": {"unit": "%", "min": 0, "max": 100},
+            },
+            "rules": [
+                {"type": "temperature", "op": ">", "value": 40, "cooldown_sec": 60},
+                {"type": "humidity", "op": ">", "value": 85, "cooldown_sec": 60},
+            ],
+        }
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_valid_reading_and_rejections(self):
+        from datetime import datetime, timedelta, timezone
+        from iot_gateway.sensors import SensorIngestor
+
+        kst = timezone(timedelta(hours=9))
+        fixed_dt = datetime(2026, 12, 21, 10, 0, 0, tzinfo=kst)
+        now = 100.0
+        ing = SensorIngestor(self.repo, self.cfg, clock=lambda: now, wall_clock=lambda: fixed_dt)
+
+        good = json.dumps({
+            "schema_version": 1,
+            "sensor_id": "env-01",
+            "type": "temperature",
+            "value": 24.3,
+            "unit": "C",
+            "ts": "2026-12-21T10:00:00+09:00",
+        })
+        res = ing.handle_message("edgesentinel/sensor/env-01/data", good)
+        self.assertTrue(res["accepted"])
+        latest = self.repo.latest_readings()
+        self.assertEqual(len(latest), 1)
+        self.assertEqual(latest[0]["sensor_id"], "env-01")
+        self.assertAlmostEqual(latest[0]["value"], 24.3)
+
+        bad_cases = [
+            ("edgesentinel/sensor/env-01/data", "{corrupt", "invalid_json"),
+            ("edgesentinel/sensor/env-01/data", json.dumps({"schema_version": 2, "sensor_id": "env-01", "type": "temperature", "value": 20, "unit": "C"}), "invalid_schema_version"),
+            ("edgesentinel/sensor/env-01/data", json.dumps({"schema_version": 1, "sensor_id": "bad id!", "type": "temperature", "value": 20, "unit": "C"}), "invalid_sensor_id"),
+            ("edgesentinel/sensor/env-02/data", json.dumps({"schema_version": 1, "sensor_id": "env-01", "type": "temperature", "value": 20, "unit": "C"}), "sensor_id_mismatch"),
+            ("edgesentinel/sensor/env-01/data", json.dumps({"schema_version": 1, "sensor_id": "env-01", "type": "pressure", "value": 100, "unit": "Pa"}), "disallowed_type"),
+            ("edgesentinel/sensor/env-01/data", json.dumps({"schema_version": 1, "sensor_id": "env-01", "type": "temperature", "value": 150.0, "unit": "C"}), "out_of_range"),
+            ("edgesentinel/sensor/env-01/data", json.dumps({"schema_version": 1, "sensor_id": "env-01", "type": "temperature", "value": 25.0, "unit": "F"}), "unit_mismatch"),
+            ("edgesentinel/sensor/env-01/data", json.dumps({"schema_version": 1, "sensor_id": "env-01", "type": "temperature", "value": True, "unit": "C"}), "invalid_value"),
+            ("edgesentinel/sensor/env-01/data", '{"schema_version":1,"sensor_id":"env-01","type":"temperature","value":NaN,"unit":"C"}', "invalid_value"),
+        ]
+        for topic, payload, expected_reason in bad_cases:
+            r = ing.handle_message(topic, payload)
+            self.assertFalse(r["accepted"], f"Expected rejection for {expected_reason}")
+            self.assertEqual(r["reason"], expected_reason)
+
+        self.assertEqual(len(self.repo.readings("env-01")), 1)
+        self.assertEqual(ing.saved_readings, 1)
+
+    def test_missing_ts_and_clock_skew_replaced(self):
+        from datetime import datetime, timedelta, timezone
+        from iot_gateway.sensors import SensorIngestor
+
+        kst = timezone(timedelta(hours=9))
+        fixed_dt = datetime(2026, 12, 21, 10, 0, 0, 123000, tzinfo=kst)
+        ing = SensorIngestor(self.repo, self.cfg, clock=lambda: 10.0, wall_clock=lambda: fixed_dt)
+
+        # Missing ts
+        p1 = json.dumps({"schema_version": 1, "sensor_id": "env-01", "type": "temperature", "value": 22.0, "unit": "C"})
+        r1 = ing.handle_message("edgesentinel/sensor/env-01/data", p1)
+        self.assertTrue(r1["accepted"])
+        self.assertEqual(r1["reading"]["measured_at"], "2026-12-21T10:00:00.123+09:00")
+
+        # Clock skew > 300s (1 hour ahead)
+        p2 = json.dumps({
+            "schema_version": 1, "sensor_id": "env-01", "type": "temperature",
+            "value": 23.0, "unit": "C", "ts": "2026-12-21T11:00:00+09:00",
+        })
+        r2 = ing.handle_message("edgesentinel/sensor/env-01/data", p2)
+        self.assertTrue(r2["accepted"])
+        self.assertEqual(r2["reading"]["measured_at"], "2026-12-21T10:00:00.123+09:00")
+        self.assertEqual(ing.ts_replaced, 2)
+
+    def test_threshold_alert_and_cooldown(self):
+        from datetime import datetime, timedelta, timezone
+        from iot_gateway.sensors import SensorIngestor
+
+        kst = timezone(timedelta(hours=9))
+        now_mono = 100.0
+        now_dt = datetime(2026, 12, 21, 10, 0, 0, 500000, tzinfo=kst)
+        ing = SensorIngestor(self.repo, self.cfg, clock=lambda: now_mono, wall_clock=lambda: now_dt)
+
+        def send(val):
+            payload = json.dumps({
+                "schema_version": 1, "sensor_id": "env-01", "type": "temperature",
+                "value": val, "unit": "C", "ts": now_dt.isoformat(timespec="seconds"),
+            })
+            return ing.handle_message("edgesentinel/sensor/env-01/data", payload)
+
+        # Exceeds 40 -> 1 alert
+        r1 = send(45.0)
+        self.assertEqual(len(r1["alerts"]), 1)
+        ev = r1["alerts"][0]
+        self.assertEqual(ev.event_type, "sensor_alert")
+        self.assertEqual(ev.source, "sensor")
+        self.assertEqual(ev.camera_id, "env-01")
+        self.assertEqual(ev.class_name, "temperature")
+        self.assertEqual(ev.bbox, [])
+        self.assertIsNone(ev.snapshot_path)
+        self.assertEqual(ev.captured_at, "2026-12-21T10:00:00.500+09:00")
+
+        # Within cooldown (t+30s): drop below and spike again -> no new alert
+        now_mono = 130.0
+        now_dt = now_dt + timedelta(seconds=30)
+        self.assertEqual(len(send(25.0)["alerts"]), 0)
+        self.assertEqual(len(send(46.0)["alerts"]), 0)
+
+        # After cooldown (t+60s): spike again -> 2nd alert
+        now_mono = 160.0
+        now_dt = now_dt + timedelta(seconds=30)
+        r3 = send(47.0)
+        self.assertEqual(len(r3["alerts"]), 1)
+        self.assertEqual(ing.alerts_created, 2)
+
+    def test_sensor_event_uplink_only_not_local_unpublished(self):
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import MagicMock
+        from event_manager.publisher import EventPublisher
+        from iot_gateway.sensors import SensorIngestor
+
+        kst = timezone(timedelta(hours=9))
+        fixed_dt = datetime(2026, 12, 21, 10, 0, 0, tzinfo=kst)
+        ing = SensorIngestor(self.repo, self.cfg, clock=lambda: 10.0, wall_clock=lambda: fixed_dt)
+        payload = json.dumps({
+            "schema_version": 1, "sensor_id": "env-01", "type": "temperature",
+            "value": 50.0, "unit": "C", "ts": "2026-12-21T10:00:00+09:00",
+        })
+        res = ing.handle_message("edgesentinel/sensor/env-01/data", payload)
+        self.assertEqual(len(res["alerts"]), 1)
+
+        # Included in pending_uplink()
+        uplink_rows = self.repo.pending_uplink()
+        self.assertEqual(len(uplink_rows), 1)
+        self.assertEqual(uplink_rows[0].source, "sensor")
+
+        # Excluded from local unpublished() and publish_stats()
+        self.assertEqual(self.repo.unpublished(), [])
+        self.assertEqual(self.repo.publish_stats()["unpublished_count"], 0)
+
+        # ai_engine EventPublisher.resend_unpublished() must NOT send sensor events locally
+        mqtt_mock = MagicMock()
+        mqtt_mock.is_connected = True
+        pub = EventPublisher(mqtt_mock, self.repo, "edgesentinel/ai/event", "orangepi-01")
+        pub.resend_unpublished()
+        mqtt_mock.publish_tracked.assert_not_called()
+
+    def test_stale_detection_and_health_components_sensors(self):
+        from datetime import datetime, timedelta, timezone
+        from iot_gateway.sensors import SensorIngestor
+        from iot_gateway.shm import write_json_atomic
+        from system_monitor.diagnostics import aggregate_health, check_sensors
+
+        shm_path = Path(self.tmp.name) / "sensors.json"
+        # 1) Missing file -> none
+        self.assertEqual(check_sensors(shm_path), {"status": "none"})
+
+        kst = timezone(timedelta(hours=9))
+        now_mono = 0.0
+        now_dt = datetime(2026, 12, 21, 10, 0, 0, tzinfo=kst)
+        ing = SensorIngestor(self.repo, self.cfg, clock=lambda: now_mono, wall_clock=lambda: now_dt)
+        ing.handle_message(
+            "edgesentinel/sensor/env-01/data",
+            json.dumps({"schema_version": 1, "sensor_id": "env-01", "type": "temperature", "value": 24.0, "unit": "C"}),
+        )
+
+        # 2) Fresh -> ok
+        write_json_atomic(shm_path, ing.snapshot_status())
+        self.assertEqual(check_sensors(shm_path), {"status": "ok", "count": 1})
+
+        # 3) After stale_sec (61s) -> stale
+        now_mono = 61.0
+        snap = ing.snapshot_status()
+        self.assertTrue(snap["sensors"]["env-01"]["stale"])
+        write_json_atomic(shm_path, snap)
+        diag = check_sensors(shm_path)
+        self.assertEqual(diag, {"status": "stale", "stale": ["env-01"]})
+
+        # Stale sensors must NOT escalate overall health status
+        overall = aggregate_health(
+            "ok",
+            30.0,
+            {"status": "ok"},
+            {"status": "ok"},
+            {"status": "ok"},
+        )
+        self.assertEqual(overall, "ok")
+
+    def test_delete_readings_before(self):
+        self.repo.save_reading("env-01", "temperature", 20.0, "C", "2026-11-01T10:00:00.000+09:00")
+        self.repo.save_reading("env-01", "temperature", 21.0, "C", "2026-12-20T10:00:00.000+09:00")
+        deleted = self.repo.delete_readings_before("2026-11-21T00:00:00.000+09:00")
+        self.assertEqual(deleted, 1)
+        remaining = self.repo.readings("env-01")
+        self.assertEqual(len(remaining), 1)
+        self.assertAlmostEqual(remaining[0]["value"], 21.0)
+
+    def test_mqtt_client_resubscribes_on_reconnect(self):
+        from unittest.mock import MagicMock, patch
+        from iot_gateway.mqtt_client import MqttClient
+
+        fake_paho = MagicMock()
+        with patch("iot_gateway.mqtt_client.mqtt.Client", return_value=fake_paho):
+            client = MqttClient(client_id="test-sub")
+            cb = MagicMock()
+            client.subscribe("edgesentinel/sensor/+/data", cb, qos=1)
+            fake_paho.subscribe.reset_mock()
+
+            # Simulate reconnect via _on_connect(rc=0)
+            client._on_connect(fake_paho, None, None, 0)
+            fake_paho.subscribe.assert_called_once_with("edgesentinel/sensor/+/data", qos=1)
+
+
 if __name__ == "__main__":
     unittest.main()

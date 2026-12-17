@@ -89,7 +89,7 @@ class EventRepository:
         return self._select("WHERE class_name = ? ORDER BY captured_at DESC LIMIT ?", (class_name, limit))
 
     def unpublished(self, limit: int = 20) -> List[Event]:
-        return self._select("WHERE mqtt_published_at IS NULL ORDER BY captured_at LIMIT ?", (limit,))
+        return self._select("WHERE source = 'camera' AND mqtt_published_at IS NULL ORDER BY captured_at LIMIT ?", (limit,))
 
     def mark_published(self, event_id: str) -> bool:
         try:
@@ -164,12 +164,87 @@ class EventRepository:
         try:
             with self._connect() as conn:
                 unpub = conn.execute(
-                    "SELECT COUNT(*) FROM events WHERE mqtt_published_at IS NULL"
+                    "SELECT COUNT(*) FROM events WHERE source = 'camera' AND mqtt_published_at IS NULL"
                 ).fetchone()[0]
                 last_pub = conn.execute(
-                    "SELECT MAX(mqtt_published_at) FROM events"
+                    "SELECT MAX(mqtt_published_at) FROM events WHERE source = 'camera'"
                 ).fetchone()[0]
             return {"unpublished_count": int(unpub), "last_published_at": last_pub}
         except sqlite3.Error as exc:
             logger.error("DB publish_stats query failed: %s", exc)
             return {"unpublished_count": -1, "last_published_at": None}
+
+    def save_reading(
+        self,
+        sensor_id: str,
+        sensor_type: str,
+        value: float,
+        unit: str,
+        measured_at: str,
+    ) -> bool:
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    "INSERT INTO sensor_readings (sensor_id, type, value, unit, measured_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (sensor_id, sensor_type, float(value), unit, measured_at),
+                )
+            return True
+        except sqlite3.Error as exc:
+            logger.error("DB save_reading failed for %s: %s", sensor_id, exc)
+            return False
+
+    def latest_readings(self) -> List[Dict[str, Any]]:
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT r.id, r.sensor_id, r.type, r.value, r.unit, r.measured_at, r.received_at "
+                    "FROM sensor_readings r "
+                    "INNER JOIN (SELECT sensor_id, MAX(id) AS max_id FROM sensor_readings GROUP BY sensor_id) latest "
+                    "ON r.id = latest.max_id ORDER BY r.sensor_id"
+                ).fetchall()
+            return [dict(r) for r in rows]
+        except sqlite3.Error as exc:
+            logger.error("DB latest_readings query failed: %s", exc)
+            return []
+
+    def readings(
+        self,
+        sensor_id: str,
+        from_ts: Optional[str] = None,
+        to_ts: Optional[str] = None,
+        limit: int = 100,
+    ) -> List[Dict[str, Any]]:
+        clauses = ["sensor_id = ?"]
+        params: List[Any] = [sensor_id]
+        if from_ts:
+            clauses.append("measured_at >= ?")
+            params.append(from_ts)
+        if to_ts:
+            clauses.append("measured_at <= ?")
+            params.append(to_ts)
+        params.append(int(limit))
+        sql = (
+            "SELECT id, sensor_id, type, value, unit, measured_at, received_at "
+            f"FROM sensor_readings WHERE {' AND '.join(clauses)} "
+            "ORDER BY measured_at DESC LIMIT ?"
+        )
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(sql, tuple(params)).fetchall()
+            return [dict(r) for r in rows]
+        except sqlite3.Error as exc:
+            logger.error("DB readings query failed for %s: %s", sensor_id, exc)
+            return []
+
+    def delete_readings_before(self, cutoff_iso: str) -> int:
+        try:
+            with self._connect() as conn:
+                cur = conn.execute(
+                    "DELETE FROM sensor_readings WHERE measured_at < ?",
+                    (cutoff_iso,),
+                )
+            return int(cur.rowcount)
+        except sqlite3.Error as exc:
+            logger.error("DB delete_readings_before failed: %s", exc)
+            return 0

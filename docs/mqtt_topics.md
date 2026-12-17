@@ -98,7 +98,7 @@
 
 - **`status` vs `ai_engine` 차이:**
   - `ai_engine`: heartbeat 기반 `evaluate()` 결과 그대로(`starting`/`ok`/`degraded`/`stalled`/`unknown`)를 나타냅니다.
-  - `status`: `ai_engine`과 `components`(`npu`, `camera`, `disk`, `mqtt`)를 종합한 전체 장치 상태입니다. `npu.status`가 `"unknown"`(CLI 미설치)인 경우에는 `degraded`로 올리지 않으며, 장치 노드 부재 또는 CLI 실패 시에만 `degraded`가 됩니다.
+  - `status`: `ai_engine`과 `components`(`npu`, `camera`, `disk`, `mqtt`)를 종합한 전체 장치 상태입니다. `components.sensors`(`none` / `ok` / `stale`)는 정보용이며 `stale`이어도 전체 `status`를 `degraded`로 올리지 않습니다. `npu.status`가 `"unknown"`(CLI 미설치)인 경우에는 `degraded`로 올리지 않으며, 장치 노드 부재 또는 CLI 실패 시에만 `degraded`가 됩니다.
 - `recovery_manager`는 `ai_engine` 루프 정지(`stalled`)일 때만 재시작을 수행하며, `npu`/`camera`/`disk`/`mqtt` 장애로 인한 `degraded` 상태에서는 불필요한 재시작을 하지 않습니다.
 - 브로커 장애 시 상태는 `/dev/shm` 파일(`/dev/shm/edgesentinel/health.json`, `/dev/shm/edgesentinel/gateway_status.json`)과 journal로 확인합니다.
 
@@ -155,3 +155,57 @@
 - 토픽 매핑: `edgesentinel/{device_id}/ai/event` (예: `edgesentinel/orangepi-01/ai/event`)
 - 페이로드: 2절 `edgesentinel/ai/event` JSON과 동일 (`event_id`, `source` 포함)
 - **중복 처리 전제:** QoS 1 및 `ack_timeout_sec` 재전송으로 동일 이벤트가 재전송될 수 있으므로 **상위 시스템에서 `event_id` 기준 멱등 처리(중복 제거)를 전제**합니다.
+
+## 8. 외부 센서 수집 토픽 (`edgesentinel/sensor/+/data`, QoS 1)
+
+외부 센서(또는 `scripts/sim_sensor.py`)는 로컬 MQTT 브로커의 `edgesentinel/sensor/{sensor_id}/data`로 JSON을 발행하고, `edgesentinel-gateway` 프로세스의 `SensorIngestor`가 이를 구독·검증·저장합니다. (`uplink.enabled: false`여도 수집은 항상 동작합니다.)
+
+### 입력 페이로드 예시
+
+```json
+{
+  "schema_version": 1,
+  "sensor_id": "env-01",
+  "type": "temperature",
+  "value": 24.3,
+  "unit": "C",
+  "ts": "2026-12-21T10:00:00+09:00"
+}
+```
+
+### 검증 규칙 (`config.yaml`의 `sensors` 설정 기준)
+- `schema_version == 1` (bool 불가)
+- `sensor_id`: 영숫자·`-`·`_` 1~32자이며 토픽의 `+` 세그먼트와 일치
+- `type`: `allowed_types`에 등록된 항목(`temperature`, `humidity`)
+- `value`: 유한 숫자(bool·NaN·inf 제외), `min <= value <= max` 범위
+- `unit`: `allowed_types[type].unit`과 정확히 일치
+- `ts`: 누락·파싱 실패·게이트웨이 수신 시각과 `max_clock_skew_sec`(300초) 초과 차이 시 거부하지 않고 수신 시각(KST ISO 밀리초)으로 대체(`ts_replaced` 카운트 증가)
+- 거부 시 DB에 저장하지 않고 이유별 `rejected` 카운트를 증가시키며, 경고 로그는 센서별 1분에 1회만 기록
+
+### 임계값 초과 이벤트 (`sensor_alert`, 상위 업링크 대상)
+
+규칙(예: `temperature > 40`, `humidity > 85`, `cooldown_sec: 60`)을 초과하면 SQLite `events`에 `source="sensor"`로 저장되어 상위 `edgesentinel/{device_id}/ai/event`로 전달됩니다(로컬 `edgesentinel/ai/event` 및 `unpublished_count` 대상에서는 제외).
+
+```json
+{
+  "schema_version": 1,
+  "device_id": "orangepi-01",
+  "event_id": "e707b17e-f431-4a11-a861-b2f4c148c83c",
+  "event_type": "sensor_alert",
+  "class_name": "temperature",
+  "confidence": 1.0,
+  "bbox": [],
+  "camera_id": "env-03",
+  "captured_at": "2026-12-17T15:32:17.932+09:00",
+  "inference_ms": null,
+  "snapshot_path": null,
+  "status": "new",
+  "source": "sensor"
+}
+```
+
+### `edgesentinel/system/health`의 `components.sensors` 예시
+
+- 수집된 센서 없음: `{"status": "none"}`
+- 정상 수신 중: `{"status": "ok", "count": 2}`
+- `stale_sec`(60초) 초과 미수신: `{"status": "stale", "stale": ["env-01", "env-02"]}` *(전체 `status`는 `"ok"` 유지)*

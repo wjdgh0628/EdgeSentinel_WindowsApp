@@ -71,3 +71,16 @@ uplink:
   password_env: "EDGESENTINEL_UPLINK_PASSWORD"
   tls: false
   ca_certs: null
+
+sensors:
+  enabled: true
+  topic: "edgesentinel/sensor/+/data"
+  stale_sec: 60
+  retention_days: 30
+  max_clock_skew_sec: 300
+  allowed_types:
+    temperature: {unit: "C", min: -40, max: 125}
+    humidity: {unit: "%", min: 0, max: 100}
+  rules:
+    - {type: "temperature", op: ">", value: 40, cooldown_sec: 60}
+    - {type: "humidity", op: ">", value: 85, cooldown_sec: 60}

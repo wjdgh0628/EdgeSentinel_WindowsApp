@@ -12,6 +12,8 @@ USB Camera (/dev/video0, MJPG 1280x720 @ 30fps)
          │       └──> recovery_manager -> edgesentinel/system/recovery (stalled 감지 -> SIGKILL -> systemd 재시작)
          ├──> MQTT (로컬): edgesentinel/ai/detection, edgesentinel/ai/event (QoS 1 PUBACK)
          └──> edgesentinel-gateway (UplinkBridge) -> 상위 MQTT: edgesentinel/{device_id}/ai/event (DB outbox store-and-forward)
+External Sensors / sim_sensor.py -> 로컬 MQTT (edgesentinel/sensor/+/data)
+    -> edgesentinel-gateway (SensorIngestor -> SQLite sensor_readings + 임계값 sensor_alert 이벤트 -> 상위 업링크)
 ```
 
 ---
@@ -37,11 +39,11 @@ EdgeSentinel/
 ├── database/              # models.py, db.py, event_repository.py
 ├── system_monitor/        # metrics.py, health.py, diagnostics.py, retention.py, main.py
 ├── recovery_manager/      # policy.py, main.py
-├── iot_gateway/           # mqtt_client.py, status.py, uplink.py, main.py
+├── iot_gateway/           # mqtt_client.py, shm.py, status.py, uplink.py, sensors.py, main.py
 ├── deploy/                # edgesentinel-{ai,monitor,recovery,gateway}.service
 ├── config/config.yaml     # 단일 설정 파일
-├── scripts/               # init_db, inspect_events, collect_calib, verify_npu_detector, verify_mqtt
-├── tests/                 # 단위 테스트(53개) + 실기기 통합 테스트(2개)
+├── scripts/               # init_db, inspect_events, collect_calib, verify_npu_detector, verify_mqtt, sim_sensor
+├── tests/                 # 단위 테스트(61개) + 실기기 통합 테스트(2개)
 ├── docs/                  # mqtt_topics.md, model_card.md, week2_results.md, week3_results.md, week4_results.md
 └── requirements.txt
 ```
@@ -78,10 +80,24 @@ sudo chmod 600 /etc/edgesentinel/uplink.env
 sudo systemctl restart edgesentinel-gateway
 ```
 
+
+### 외부 센서 시뮬레이터 (`scripts/sim_sensor.py`)
+
+```bash
+# 정상 데이터 10건 발행 (1초 간격)
+python3 scripts/sim_sensor.py --count 10 --interval 1 --sensor-id env-01 --type temperature --base 24
+
+# 5번째부터 임계 초과(45°C) 발생 (쿨다운 검증)
+python3 scripts/sim_sensor.py --count 10 --interval 1 --sensor-id env-01 --spike-at 5 --spike-value 45
+
+# 3번째마다 잘못된 페이로드(범위 초과·단위 불일치·깨진 JSON 순환) 발행
+python3 scripts/sim_sensor.py --count 9 --interval 1 --sensor-id env-02 --bad-every 3
+```
+
 ## 4. 테스트 실행
 
 ```bash
-# 단위 테스트 (Mock 기반 — 53/53 통과)
+# 단위 테스트 (Mock 기반 — 61/61 통과)
 python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py -v
 
 # 실기기 통합 테스트 (서비스 중지 상태에서 실행)

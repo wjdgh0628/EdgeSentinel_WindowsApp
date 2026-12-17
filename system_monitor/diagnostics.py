@@ -1,3 +1,4 @@
+import json
 import logging
 import shutil
 import subprocess
@@ -174,3 +175,23 @@ def aggregate_health(
     ):
         return "degraded"
     return "ok"
+
+
+def check_sensors(
+    shm_path: Path = Path("/dev/shm/edgesentinel/sensors.json"),
+) -> Dict[str, Any]:
+    """Summarize sensor freshness from gateway's /dev/shm/edgesentinel/sensors.json."""
+    try:
+        data = json.loads(Path(shm_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {"status": "none"}
+    sensors = data.get("sensors") if isinstance(data, dict) else None
+    if not isinstance(sensors, dict) or not sensors:
+        return {"status": "none"}
+    stale_ids = sorted(
+        sid for sid, info in sensors.items()
+        if isinstance(info, dict) and bool(info.get("stale"))
+    )
+    if stale_ids:
+        return {"status": "stale", "stale": stale_ids}
+    return {"status": "ok", "count": len(sensors)}
