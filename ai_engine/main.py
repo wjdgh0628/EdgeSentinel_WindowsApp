@@ -197,6 +197,14 @@ def main() -> int:
         reconnect_interval_sec=cam_cfg.get("reconnect_interval_sec", 3.0),
         max_consecutive_failures=cam_cfg.get("max_consecutive_failures", 10),
     )
+    heartbeat_path = Path("/dev/shm/edgesentinel/heartbeat.json")
+    instance_id = new_instance_id()
+    last_frame = time.monotonic()
+    try:
+        write_heartbeat(heartbeat_path, 0, last_frame, instance_id, phase="starting")
+    except OSError as exc:
+        logger.warning("Startup heartbeat write failed: %s", exc)
+
     detector = NpuDetector(
         model_path=model_path,
         conf_threshold=conf_threshold,
@@ -244,9 +252,6 @@ def main() -> int:
     last_resend_ts = 0.0
     npu_verified = False
     exit_code = 0
-    heartbeat_path = Path("/dev/shm/edgesentinel/heartbeat.json")
-    instance_id = new_instance_id()
-    last_frame = time.monotonic()
     last_beat = 0.0
     start_ts = time.monotonic()
 
@@ -285,7 +290,7 @@ def main() -> int:
 
             if now_mono - last_beat >= 1.0:
                 try:
-                    write_heartbeat(heartbeat_path, frame_count, last_frame, instance_id)
+                    write_heartbeat(heartbeat_path, frame_count, last_frame, instance_id, phase="running")
                 except OSError as exc:
                     logger.warning("Heartbeat write failed: %s", exc)
                 last_beat = now_mono

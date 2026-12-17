@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Optional, Set, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -43,6 +44,76 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def evaluate_recovery_step(
+    hb,
+    pid: int,
+    now_mono: float,
+    enable_kill: bool,
+    limiter: RestartLimiter,
+    mqtt,
+    reported: Set[Tuple[str, str]],
+    last_instance_id: Optional[str],
+    kill_fn=os.kill,
+    wall_time: Optional[float] = None,
+) -> Optional[str]:
+    instance_id = hb.get("instance_id") if hb else None
+
+    if instance_id and instance_id != last_instance_id:
+        logger.info("Tracking new ai_engine instance (pid=%d, instance_id=%s)", pid, instance_id)
+        reported.clear()
+        last_instance_id = instance_id
+
+    if (
+        pid > 0
+        and hb
+        and hb.get("pid") == pid
+        and instance_id
+        and evaluate(hb, now_mono) == "stalled"
+    ):
+        if not enable_kill:
+            action = "dry_run_would_kill"
+            should_kill = False
+        else:
+            allowed = limiter.allow(now_mono)
+            action = "kill_for_restart" if allowed else "limit_reached"
+            should_kill = allowed
+
+        key = (instance_id, action)
+        if key not in reported:
+            reported.add(key)
+            if not enable_kill:
+                logger.warning(
+                    "[DRY-RUN] ai_engine stalled (pid=%d, instance_id=%s): auto-kill disabled",
+                    pid,
+                    instance_id,
+                )
+            else:
+                logger.warning(
+                    "ai_engine stalled (pid=%d, instance_id=%s): %s",
+                    pid,
+                    instance_id,
+                    action,
+                )
+            mqtt.publish_json(
+                TOPICS["recovery"],
+                {
+                    "service": SERVICE,
+                    "pid": pid,
+                    "instance_id": instance_id,
+                    "reason": "loop_stalled",
+                    "action": action,
+                    "time": time.time() if wall_time is None else wall_time,
+                },
+            )
+            if should_kill:
+                try:
+                    kill_fn(pid, signal.SIGKILL)
+                except OSError as exc:
+                    logger.error("Kill failed: %s", exc)
+
+    return last_instance_id
+
+
 def main() -> None:
     args = parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -50,68 +121,23 @@ def main() -> None:
     heartbeat = Path("/dev/shm/edgesentinel/heartbeat.json")
     limiter = RestartLimiter()
     mqtt = MqttClient(client_id="edgesentinel-recovery")
-    last_instance_id = None
+    last_instance_id: Optional[str] = None
+    reported: Set[Tuple[str, str]] = set()
 
     while True:
         mqtt.ensure_connected()
         hb = read_heartbeat(heartbeat)
         pid = main_pid()
-        instance_id = hb.get("instance_id") if hb else None
-
-        if instance_id and instance_id != last_instance_id:
-            logger.info("Tracking new ai_engine instance (pid=%d, instance_id=%s)", pid, instance_id)
-            last_instance_id = instance_id
-
-        if (
-            pid > 0
-            and hb
-            and hb.get("pid") == pid
-            and instance_id
-            and evaluate(hb, time.monotonic()) == "stalled"
-        ):
-            if not args.enable_kill:
-                action = "dry_run_would_kill"
-                logger.warning(
-                    "[DRY-RUN] ai_engine stalled (pid=%d, instance_id=%s): auto-kill disabled",
-                    pid,
-                    instance_id,
-                )
-                mqtt.publish_json(
-                    TOPICS["recovery"],
-                    {
-                        "service": SERVICE,
-                        "pid": pid,
-                        "instance_id": instance_id,
-                        "reason": "loop_stalled",
-                        "action": action,
-                        "time": time.time(),
-                    },
-                )
-            else:
-                allowed = limiter.allow(time.monotonic())
-                action = "kill_for_restart" if allowed else "limit_reached"
-                logger.warning(
-                    "ai_engine stalled (pid=%d, instance_id=%s): %s",
-                    pid,
-                    instance_id,
-                    action,
-                )
-                mqtt.publish_json(
-                    TOPICS["recovery"],
-                    {
-                        "service": SERVICE,
-                        "pid": pid,
-                        "instance_id": instance_id,
-                        "reason": "loop_stalled",
-                        "action": action,
-                        "time": time.time(),
-                    },
-                )
-                if allowed:
-                    try:
-                        os.kill(pid, signal.SIGKILL)
-                    except OSError as exc:
-                        logger.error("Kill failed: %s", exc)
+        last_instance_id = evaluate_recovery_step(
+            hb=hb,
+            pid=pid,
+            now_mono=time.monotonic(),
+            enable_kill=args.enable_kill,
+            limiter=limiter,
+            mqtt=mqtt,
+            reported=reported,
+            last_instance_id=last_instance_id,
+        )
         time.sleep(5.0)
 
 

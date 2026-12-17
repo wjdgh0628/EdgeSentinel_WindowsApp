@@ -2,7 +2,7 @@ import json
 import logging
 import threading
 import time
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import paho.mqtt.client as mqtt
 
@@ -30,6 +30,7 @@ class MqttClient:
         connect_retry_interval_sec: float = 3.0,
         connect_max_retries: int = 0,
         qos: int = 1,
+        will: Optional[Tuple[str, Dict[str, Any]]] = None,
     ) -> None:
         self.host = host
         self.port = int(port)
@@ -53,6 +54,15 @@ class MqttClient:
             min_delay=max(1, int(self.connect_retry_interval_sec)),
             max_delay=30,
         )
+        self.will = will
+        if self.will is not None:
+            will_topic, will_payload = self.will
+            self._client.will_set(
+                will_topic,
+                json.dumps(will_payload, ensure_ascii=False),
+                qos=1,
+                retain=True,
+            )
 
     def _on_connect(self, client, userdata, flags, rc) -> None:
         if rc == 0:

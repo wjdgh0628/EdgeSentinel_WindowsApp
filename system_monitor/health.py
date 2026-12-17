@@ -9,7 +9,13 @@ def new_instance_id() -> str:
     return uuid.uuid4().hex[:12]
 
 
-def write_heartbeat(path: Path, frames: int, last_frame: float, instance_id: str) -> None:
+def write_heartbeat(
+    path: Path,
+    frames: int,
+    last_frame: float,
+    instance_id: str,
+    phase: str = "running",
+) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
@@ -18,6 +24,7 @@ def write_heartbeat(path: Path, frames: int, last_frame: float, instance_id: str
             {
                 "pid": os.getpid(),
                 "instance_id": instance_id,
+                "phase": phase,
                 "loop": time.monotonic(),
                 "frame": last_frame,
                 "frames": frames,
@@ -34,10 +41,20 @@ def read_heartbeat(path: Path):
         return None
 
 
-def evaluate(hb, now: float, loop_timeout: float = 30.0, frame_timeout: float = 30.0) -> str:
-    """ok: healthy / degraded: loop alive but no frames / stalled: loop frozen / unknown: no valid data."""
+def evaluate(
+    hb,
+    now: float,
+    loop_timeout: float = 30.0,
+    frame_timeout: float = 30.0,
+    startup_timeout: float = 120.0,
+) -> str:
+    """starting / ok / degraded / stalled / unknown."""
     if not hb or hb.get("loop", now + 1) > now:
         return "unknown"
+    if hb.get("phase") == "starting":
+        if now - hb["loop"] > startup_timeout:
+            return "stalled"
+        return "starting"
     if now - hb["loop"] > loop_timeout:
         return "stalled"
     if now - hb.get("frame", 0.0) > frame_timeout:

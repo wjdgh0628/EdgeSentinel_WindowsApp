@@ -76,11 +76,11 @@ class EventRepository:
     def mark_published(self, event_id: str) -> bool:
         try:
             with connect(self.db_path) as conn:
-                conn.execute(
+                cur = conn.execute(
                     "UPDATE events SET mqtt_published_at = CURRENT_TIMESTAMP WHERE event_id = ?",
                     (event_id,),
                 )
-            return True
+            return cur.rowcount == 1
         except sqlite3.Error as exc:
             logger.error("DB update failed for %s: %s", event_id, exc)
             return False

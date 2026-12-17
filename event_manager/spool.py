@@ -40,6 +40,14 @@ class EventSpool:
             self._memory.append(event)
             return True
 
+    def _quarantine(self, path: Path) -> None:
+        bad_dir = self.dir / "bad"
+        try:
+            bad_dir.mkdir(parents=True, exist_ok=True)
+            os.replace(path, bad_dir / path.name)
+        except OSError as exc:
+            logger.error("Failed to move bad spool file %s to %s: %s", path, bad_dir, exc)
+
     def flush(self, repo, limit: int = 20) -> int:
         saved = 0
         while self._memory and saved < limit:
@@ -47,11 +55,19 @@ class EventSpool:
                 return saved
             self._memory.popleft()
             saved += 1
-        for path in sorted(self.dir.glob("*.json"))[: limit - saved]:
+        for path in sorted(self.dir.glob("*.json")):
+            if saved >= limit:
+                break
             try:
-                event = Event(**json.loads(path.read_text(encoding="utf-8")))
-            except (OSError, ValueError, TypeError) as exc:
-                logger.error("Bad spool file %s: %s", path, exc)
+                raw = path.read_text(encoding="utf-8")
+            except OSError as exc:
+                logger.error("Cannot read spool file %s: %s", path, exc)
+                continue
+            try:
+                event = Event(**json.loads(raw))
+            except (ValueError, TypeError) as exc:
+                logger.error("Bad spool file %s; quarantining to bad/: %s", path, exc)
+                self._quarantine(path)
                 continue
             if not self._store(repo, event):
                 break

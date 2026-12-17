@@ -1,14 +1,14 @@
 # EdgeSentinel MQTT 토픽 규칙
 
 로컬 Mosquitto 브로커(`127.0.0.1:1883`)를 기본으로 사용합니다.  
-*(QoS 1은 브로커 전달 확인(PUBACK)을 지원하지만 중복 수신 가능성이 있으므로, 구독자는 `event_id`로 중복을 제거해야 합니다.)*
+*(QoS 1 및 재시작 시 `_acked_unmarked` 유실로 중복 수신이 발생할 수 있으므로, 구독자는 반드시 `event_id`로 중복을 제거해야 합니다.)*
 
 | 토픽 | 주기 | QoS / retain | 발행 주체 |
 | --- | --- | --- | --- |
 | `edgesentinel/ai/detection` | 0.5초 간격 | 1 / 아니오 | `ai_engine` |
 | `edgesentinel/ai/event` | 이벤트 발생 시 | 1 / 아니오 (PUBACK 후 DB 갱신) | `event_manager` |
 | `edgesentinel/system/metrics` | 5초 | 0 / 아니오 | `system_monitor` |
-| `edgesentinel/system/health` | 5초 | 1 / **예 (retain)** | `system_monitor` |
+| `edgesentinel/system/health` | 5초 | 1 / **예 (retain, LWT 설정)** | `system_monitor` |
 | `edgesentinel/system/recovery` | 복구 감지/실행 시 | 1 / 아니오 | `recovery_manager` |
 | `edgesentinel/gateway/status` | 추후 예정 | - | `iot_gateway` |
 
@@ -66,16 +66,28 @@
 
 ## 4. 서비스 상태 JSON (`edgesentinel/system/health`, retain=true)
 
+정상 동작 시:
+
 ```json
 {
   "timestamp": "2026-12-17T11:57:22+09:00",
+  "monitor": "online",
   "ai_engine": "ok",
   "instance_id": "510bae842698"
 }
 ```
 
-- `ai_engine` 상태: `ok` / `degraded` (루프는 동작하나 30초 이상 프레임 없음 또는 디스크 ≥ 90%) / `stalled` (루프 30초 이상 정지) / `unknown` (heartbeat 없음)
-- retain 메시지이므로 `system_monitor` 종료 후에도 남을 수 있습니다. 구독자는 `timestamp` 경과 시간을 확인해야 합니다.
+`system_monitor` 비정상 종료 시 브로커가 LWT(Last Will and Testament)로 발행하는 메시지:
+
+```json
+{
+  "monitor": "offline",
+  "ai_engine": "unknown"
+}
+```
+
+- `monitor`: `"online"` (모니터 정상 발행) / `"offline"` (`system_monitor` 비정상 종료로 브로커 LWT가 retain 메시지를 덮어씀 — 이 경우 `ai_engine` 상태는 신뢰할 수 없으므로 `"unknown"`)
+- `ai_engine` 상태: `starting` (모델 로딩·초기화 중, 120초 이내) / `ok` / `degraded` (루프는 동작하나 30초 이상 프레임 없음 또는 디스크 ≥ 90%) / `stalled` (루프 30초 이상 정지 또는 시작 단계 120초 초과) / `unknown` (heartbeat 없음)
 
 ## 5. 복구 이벤트 JSON (`edgesentinel/system/recovery`)
 

@@ -19,7 +19,10 @@ KST = timezone(timedelta(hours=9))
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     repo = EventRepository(ROOT / "data" / "edgesentinel.db")
-    mqtt = MqttClient(client_id="edgesentinel-monitor")
+    mqtt = MqttClient(
+        client_id="edgesentinel-monitor",
+        will=(TOPICS["health"], {"monitor": "offline", "ai_engine": "unknown"}),
+    )
     heartbeat = Path("/dev/shm/edgesentinel/heartbeat.json")
     prev = read_cpu_times()
     next_cleanup = 0.0
@@ -37,6 +40,7 @@ def main() -> None:
             TOPICS["health"],
             {
                 "timestamp": stamp,
+                "monitor": "online",
                 "ai_engine": status,
                 "instance_id": hb.get("instance_id") if hb else None,
             },

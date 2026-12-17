@@ -97,6 +97,121 @@ class TestWeek3(unittest.TestCase):
         limiter = RestartLimiter(2, 600)
         self.assertEqual([limiter.allow(t) for t in (0, 1, 2, 601)], [True, True, False, True])
 
+    def test_evaluate_starting_phase_timeout(self):
+        hb = {"phase": "starting", "loop": 100.0, "frame": 100.0}
+        self.assertEqual(evaluate(hb, 150.0, startup_timeout=120.0), "starting")
+        self.assertEqual(evaluate(hb, 220.0, startup_timeout=120.0), "starting")
+        self.assertEqual(evaluate(hb, 220.1, startup_timeout=120.0), "stalled")
+
+    def test_mark_published_missing_event_returns_false(self):
+        repo = EventRepository(self.root / "t.db")
+        self.assertFalse(repo.mark_published("nonexistent-id"))
+        repo.save(EVENT)
+        self.assertTrue(repo.mark_published(EVENT.event_id))
+
+    def test_publisher_acked_before_db_save_marks_later_without_resend(self):
+        from event_manager.publisher import EventPublisher
+
+        repo = EventRepository(self.root / "t.db")
+        mqtt = MagicMock()
+        mqtt.is_connected = True
+        info = MagicMock()
+        info.is_published.return_value = True
+        mqtt.publish_tracked.return_value = info
+
+        pub = EventPublisher(mqtt, repo, "edgesentinel/ai/event", "orangepi-01")
+        pub.send(EVENT)
+        pub.poll()  # PUBACK received while DB row does not exist yet
+        self.assertEqual(mqtt.publish_tracked.call_count, 1)
+
+        # DB recovers and row is inserted (unpublished)
+        repo.save(EVENT)
+        self.assertEqual(len(repo.unpublished()), 1)
+
+        # resend_unpublished must NOT re-send because event_id is in _acked_unmarked
+        pub.resend_unpublished()
+        self.assertEqual(mqtt.publish_tracked.call_count, 1)
+
+        # poll() retries mark_published and clears unpublished
+        pub.poll()
+        self.assertEqual(repo.unpublished(), [])
+
+    def test_spool_quarantines_21_bad_files_and_flushes_valid_event(self):
+        spool_dir = self.root / "spool"
+        spool_dir.mkdir(parents=True)
+        for i in range(21):
+            (spool_dir / f"00_bad_{i:02d}.json").write_text("{corrupt", encoding="utf-8")
+        spool = EventSpool(spool_dir)
+        spool.add(EVENT)
+
+        repo = EventRepository(self.root / "t.db")
+        self.assertEqual(spool.flush(repo, limit=20), 1)
+        self.assertEqual(repo.get(EVENT.event_id), EVENT)
+        self.assertEqual(len(list((spool_dir / "bad").glob("*.json"))), 21)
+
+    def test_recovery_deduplicates_same_instance_and_action(self):
+        from recovery_manager.main import evaluate_recovery_step
+
+        mqtt = MagicMock()
+        limiter = RestartLimiter(3, 600)
+        reported = set()
+        hb = {"pid": 1234, "instance_id": "inst-1", "phase": "running", "loop": 100.0, "frame": 100.0}
+        last_id = None
+        for t in (140.0, 145.0, 150.0):
+            last_id = evaluate_recovery_step(
+                hb=hb,
+                pid=1234,
+                now_mono=t,
+                enable_kill=False,
+                limiter=limiter,
+                mqtt=mqtt,
+                reported=reported,
+                last_instance_id=last_id,
+                wall_time=t,
+            )
+        self.assertEqual(mqtt.publish_json.call_count, 1)
+
+        # New instance_id resets dedup tracking
+        hb2 = {"pid": 5678, "instance_id": "inst-2", "phase": "running", "loop": 200.0, "frame": 200.0}
+        evaluate_recovery_step(
+            hb=hb2,
+            pid=5678,
+            now_mono=240.0,
+            enable_kill=False,
+            limiter=limiter,
+            mqtt=mqtt,
+            reported=reported,
+            last_instance_id=last_id,
+            wall_time=240.0,
+        )
+        self.assertEqual(mqtt.publish_json.call_count, 2)
+
+    def test_mqtt_client_sets_will_before_connect(self):
+        from unittest.mock import patch
+        from iot_gateway.mqtt_client import MqttClient
+
+        call_order = []
+        with patch("iot_gateway.mqtt_client.mqtt.Client") as mock_cls:
+            mock_cli = MagicMock()
+            mock_cli.will_set.side_effect = lambda *a, **kw: call_order.append(("will_set", a, kw))
+            mock_cls.return_value = mock_cli
+            c = MqttClient(
+                host="127.0.0.1",
+                port=1883,
+                client_id="test-will",
+                will=("edgesentinel/system/health", {"monitor": "offline", "ai_engine": "unknown"}),
+            )
+            def _fake_connect(*a, **kw):
+                call_order.append(("connect", a, kw))
+                c._connected_event.set()
+            mock_cli.connect.side_effect = _fake_connect
+            c.connect(timeout=0.1, blocking=False)
+
+        self.assertEqual([name for name, _, _ in call_order[:2]], ["will_set", "connect"])
+        _, args, kwargs = call_order[0]
+        self.assertEqual(args[0], "edgesentinel/system/health")
+        self.assertEqual(kwargs.get("qos"), 1)
+        self.assertEqual(kwargs.get("retain"), True)
 
 if __name__ == "__main__":
     unittest.main()
