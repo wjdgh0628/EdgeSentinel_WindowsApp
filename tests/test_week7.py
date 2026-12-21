@@ -696,81 +696,87 @@ class TestWeek7Day3LinesAndLiveStatus(unittest.TestCase):
         # Outside segment bounds (infinite lines would cross, segments do not)
         self.assertFalse(segments_intersect((0, 0), (10, 0), (5, 2), (5, 10)))
 
+    def _step_track(self, lc, tr, pts, frame_size=(1000, 1000)):
+        evs = []
+        for t, x, y in pts:
+            tr.history.append((t, float(x), float(y)))
+            tr.last_seen = t
+            evs.extend(lc.update([tr], frame_size, now=t))
+        return evs
+
     def test_34_vertical_line_left_to_right_in_and_right_to_left_out(self):
         from analytics.lines import LineCounter
 
-        lc = LineCounter([self._line()], default_classes=["person"], rearm_sec=2.0, max_gap_sec=0.5)
-        tr_in = self._make_track_with_hist(tid=1, hist=[(1.0, 480.0, 500.0), (1.1, 520.0, 500.0)])
-        ev_in = lc.update([tr_in], (1000, 1000), now=1.1)
+        lc = LineCounter([self._line()], default_classes=["person"], rearm_sec=2.0, max_gap_sec=0.5, hysteresis=0.02)
+        tr_in = self._make_track_with_hist(tid=1, hist=[])
+        ev_in = self._step_track(lc, tr_in, [(1.0, 440, 500), (1.1, 560, 500)])
         self.assertEqual([(e.direction, e.line.id) for e in ev_in], [("in", "door")])
 
-        tr_out = self._make_track_with_hist(tid=2, hist=[(1.0, 520.0, 500.0), (1.1, 480.0, 500.0)])
-        ev_out = lc.update([tr_out], (1000, 1000), now=1.1)
+        tr_out = self._make_track_with_hist(tid=2, hist=[])
+        ev_out = self._step_track(lc, tr_out, [(1.0, 560, 500), (1.1, 440, 500)])
         self.assertEqual([(e.direction, e.line.id) for e in ev_out], [("out", "door")])
         self.assertEqual(lc.summary_counts()["door"], {"name": "출입문", "in": 1, "out": 1})
 
     def test_35_crossing_outside_line_endpoints_not_counted(self):
         from analytics.lines import LineCounter
 
-        # Line y is 200..800; track crosses x=500 at y=100 (above line)
-        lc = LineCounter([self._line()], default_classes=["person"])
-        tr = self._make_track_with_hist(tid=1, hist=[(1.0, 480.0, 100.0), (1.1, 520.0, 100.0)])
-        self.assertEqual(lc.update([tr], (1000, 1000), now=1.1), [])
+        # Line y is 200..800; track goes around above y=200 (at y=100) from left to right
+        lc = LineCounter([self._line()], default_classes=["person"], hysteresis=0.02)
+        tr = self._make_track_with_hist(tid=1, hist=[])
+        self.assertEqual(self._step_track(lc, tr, [(1.0, 440, 100), (1.1, 560, 100)]), [])
 
     def test_36_oscillating_across_line_within_rearm_sec_counts_once(self):
         from analytics.lines import LineCounter
 
-        lc = LineCounter([self._line()], default_classes=["person"], rearm_sec=2.0)
-        tr = self._make_track_with_hist(tid=1, hist=[(1.0, 480.0, 500.0), (1.1, 520.0, 500.0)])
-        got = lc.update([tr], (1000, 1000), now=1.1)
-        # Immediately cross back at t=1.5 and again at t=1.9 (within 2.0s rearm)
-        tr.history.append((1.5, 480.0, 500.0))
-        got.extend(lc.update([tr], (1000, 1000), now=1.5))
-        tr.history.append((1.9, 520.0, 500.0))
-        got.extend(lc.update([tr], (1000, 1000), now=1.9))
+        lc = LineCounter([self._line()], default_classes=["person"], rearm_sec=2.0, hysteresis=0.02)
+        tr = self._make_track_with_hist(tid=1, hist=[])
+        got = self._step_track(lc, tr, [(1.0, 440, 500), (1.1, 560, 500), (1.5, 440, 500), (1.9, 560, 500)])
         self.assertEqual([e.direction for e in got], ["in"])
 
     def test_37_crossing_after_rearm_sec_counts_again(self):
         from analytics.lines import LineCounter
 
-        lc = LineCounter([self._line()], default_classes=["person"], rearm_sec=2.0)
-        tr = self._make_track_with_hist(tid=1, hist=[(1.0, 480.0, 500.0), (1.1, 520.0, 500.0)])
-        got = lc.update([tr], (1000, 1000), now=1.1)
-        # Stay on right until t=3.2, then cross back left at t=3.3 (>2.0s after 1.1)
-        tr.history.append((3.2, 530.0, 500.0))
-        got.extend(lc.update([tr], (1000, 1000), now=3.2))
-        tr.history.append((3.3, 470.0, 500.0))
-        got.extend(lc.update([tr], (1000, 1000), now=3.3))
+        lc = LineCounter([self._line()], default_classes=["person"], rearm_sec=2.0, hysteresis=0.02)
+        tr = self._make_track_with_hist(tid=1, hist=[])
+        # Cross in at t=1.1, keep stepping on right until t=3.2 (gap <= 0.5s), then cross out at t=3.3
+        pts = [(1.0, 440, 500), (1.1, 560, 500)]
+        for k in range(1, 12):
+            pts.append((1.1 + k * 0.2, 560, 500))
+        pts.append((3.4, 440, 500))
+        got = self._step_track(lc, tr, pts)
         self.assertEqual([e.direction for e in got], ["in", "out"])
 
-    def test_38_occlusion_jump_exceeding_max_gap_sec_ignored(self):
+    def test_38_occlusion_jump_0_6s_reanchors_then_normal_cross_counts(self):
         from analytics.lines import LineCounter
 
-        lc = LineCounter([self._line()], default_classes=["person"], rearm_sec=2.0, max_gap_sec=0.5)
-        # Gap = 0.8s > 0.5s -> ignored
-        tr = self._make_track_with_hist(tid=1, hist=[(1.0, 480.0, 500.0), (1.8, 520.0, 500.0)])
-        self.assertEqual(lc.update([tr], (1000, 1000), now=1.8), [])
+        lc = LineCounter([self._line()], default_classes=["person"], rearm_sec=2.0, max_gap_sec=0.5, hysteresis=0.02)
+        tr = self._make_track_with_hist(tid=1, hist=[])
+        # Seen on left at t=1.0, occluded 0.6s, reappears on right at t=1.6 -> 0 crossings
+        got = self._step_track(lc, tr, [(1.0, 440, 500), (1.6, 560, 500)])
+        self.assertEqual(got, [])
+        # Next normal crossing right->left at t=1.7 -> counted as out
+        got2 = self._step_track(lc, tr, [(1.7, 440, 500)])
+        self.assertEqual([e.direction for e in got2], ["out"])
 
     def test_39_line_class_filter_and_unconfirmed_ignored(self):
         from analytics.lines import LineCounter
 
-        lc = LineCounter([self._line(classes=["person"])], default_classes=["person", "car"])
-        car = self._make_track_with_hist(tid=1, cls="car", hist=[(1.0, 480.0, 500.0), (1.1, 520.0, 500.0)], confirmed=True)
-        unconf = self._make_track_with_hist(tid=2, cls="person", hist=[(1.0, 480.0, 500.0), (1.1, 520.0, 500.0)], confirmed=False)
-        self.assertEqual(lc.update([car, unconf], (1000, 1000), now=1.1), [])
+        lc = LineCounter([self._line(classes=["person"])], default_classes=["person", "car"], hysteresis=0.02)
+        car = self._make_track_with_hist(tid=1, cls="car", hist=[], confirmed=True)
+        unconf = self._make_track_with_hist(tid=2, cls="person", hist=[], confirmed=False)
+        self.assertEqual(self._step_track(lc, car, [(1.0, 440, 500), (1.1, 560, 500)]), [])
+        self.assertEqual(self._step_track(lc, unconf, [(1.0, 440, 500), (1.1, 560, 500)]), [])
 
     def test_40_diagonal_line_direction_with_in_point(self):
         from analytics.lines import LineCounter
 
-        # Diagonal line from (0.2, 0.8) to (0.8, 0.2), in_point at (0.8, 0.8) (bottom-right)
         ln = self._line(lid="diag", pts=((0.2, 0.8), (0.8, 0.2)), in_pt=(0.8, 0.8))
-        lc = LineCounter([ln], default_classes=["person"])
-        # Cross from top-left (400, 400) to bottom-right (600, 600) -> in
-        t1 = self._make_track_with_hist(tid=1, hist=[(1.0, 400.0, 400.0), (1.1, 600.0, 600.0)])
-        # Cross from bottom-right (600, 600) to top-left (400, 400) -> out
-        t2 = self._make_track_with_hist(tid=2, hist=[(1.0, 600.0, 600.0), (1.1, 400.0, 400.0)])
-        evs = lc.update([t1, t2], (1000, 1000), now=1.1)
-        self.assertEqual([(e.track.track_id, e.direction) for e in evs], [(1, "in"), (2, "out")])
+        lc = LineCounter([ln], default_classes=["person"], hysteresis=0.02)
+        t1 = self._make_track_with_hist(tid=1, hist=[])
+        t2 = self._make_track_with_hist(tid=2, hist=[])
+        ev1 = self._step_track(lc, t1, [(1.0, 400, 400), (1.1, 600, 600)])
+        ev2 = self._step_track(lc, t2, [(1.0, 600, 600), (1.1, 400, 400)])
+        self.assertEqual([(e.track.track_id, e.direction) for e in ev1 + ev2], [(1, "in"), (2, "out")])
 
     def test_41_line_counts_queries_and_explain_uses_idx_events_type(self):
         import sqlite3
@@ -929,6 +935,84 @@ class TestWeek7Day3LinesAndLiveStatus(unittest.TestCase):
         c4 = copy.deepcopy(base)
         c4["analytics"]["status_interval_sec"] = 0.05
         self.assertTrue(validate_config(c4))
+
+
+
+    def test_45_exact_line_hit_step_sizes_4_5_6_7_10_20_all_count_in_once(self):
+        from analytics.lines import LineCounter
+
+        # Vertical line at x=0.5*1280 = 640px, y=0.3..0.95
+        ln = self._line(lid="door", pts=((0.5, 0.3), (0.5, 0.95)), in_pt=(0.75, 0.6))
+        dt = 1.0 / 13.0
+        for step_px in (4, 5, 6, 7, 10, 20):
+            lc = LineCounter([ln], default_classes=["person"], rearm_sec=2.0, max_gap_sec=0.5, hysteresis=0.02)
+            tr = self._make_track_with_hist(tid=1, hist=[])
+            pts = []
+            x = 500
+            t = 0.0
+            while x <= 780:
+                pts.append((t, x, 500))
+                x += step_px
+                t += dt
+            evs = self._step_track(lc, tr, pts, frame_size=(1280, 720))
+            self.assertEqual([e.direction for e in evs], ["in"], f"Failed for step_px={step_px}")
+
+    def test_46_standing_on_line_with_8px_jitter_30s_emits_0(self):
+        import random
+        from analytics.lines import LineCounter
+
+        rng = random.Random(1)
+        ln = self._line(lid="door", pts=((0.5, 0.3), (0.5, 0.95)), in_pt=(0.75, 0.6))
+        lc = LineCounter([ln], default_classes=["person"], rearm_sec=2.0, max_gap_sec=0.5, hysteresis=0.02)
+        tr = self._make_track_with_hist(tid=1, hist=[])
+        dt = 1.0 / 13.0
+        pts = [(i * dt, 640.0 + rng.gauss(0.0, 8.0), 500.0) for i in range(13 * 30)]
+        evs = self._step_track(lc, tr, pts, frame_size=(1280, 720))
+        self.assertEqual(evs, [])
+
+    def test_47_enter_band_only_and_return_emits_0(self):
+        from analytics.lines import LineCounter
+
+        # Frame 1280x720 -> diag=1468.6px, 0.02*diag ~= 29.4px -> band is [610.6..669.4]
+        ln = self._line(lid="door", pts=((0.5, 0.3), (0.5, 0.95)), in_pt=(0.75, 0.6))
+        lc = LineCounter([ln], default_classes=["person"], rearm_sec=2.0, max_gap_sec=0.5, hysteresis=0.02)
+        tr = self._make_track_with_hist(tid=1, hist=[])
+        # Start outside left (580), step across 640 into right side of band (655 < 669.4), return to 580 -> 0
+        evs = self._step_track(lc, tr, [(0.0, 580, 500), (0.1, 640, 500), (0.2, 655, 500), (0.3, 580, 500)], frame_size=(1280, 720))
+        self.assertEqual(evs, [])
+
+    def test_48_slow_cross_then_return_after_2s_emits_in_then_out(self):
+        from analytics.lines import LineCounter
+
+        ln = self._line(lid="door", pts=((0.5, 0.3), (0.5, 0.95)), in_pt=(0.75, 0.6))
+        lc = LineCounter([ln], default_classes=["person"], rearm_sec=2.0, max_gap_sec=0.5, hysteresis=0.02)
+        tr = self._make_track_with_hist(tid=1, hist=[])
+        # Slowly move from 580 to 700 (step 10px at 10fps), stay at 700 for 2.5s, move back to 580
+        pts = []
+        t = 0.0
+        for x in range(580, 710, 10):
+            pts.append((t, x, 500))
+            t += 0.1
+        for _ in range(25):
+            pts.append((t, 700, 500))
+            t += 0.1
+        for x in range(700, 570, -10):
+            pts.append((t, x, 500))
+            t += 0.1
+        evs = self._step_track(lc, tr, pts, frame_size=(1280, 720))
+        self.assertEqual([e.direction for e in evs], ["in", "out"])
+
+    def test_49_config_check_line_hysteresis_bounds(self):
+        base = yaml.safe_load((self.ROOT / "config" / "config.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(validate_config(base), [])
+
+        c_neg = copy.deepcopy(base)
+        c_neg["analytics"]["line_hysteresis"] = -0.01
+        self.assertTrue(validate_config(c_neg))
+
+        c_hi = copy.deepcopy(base)
+        c_hi["analytics"]["line_hysteresis"] = 0.25
+        self.assertTrue(validate_config(c_hi))
 
 
 if __name__ == "__main__":

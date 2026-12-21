@@ -2,6 +2,7 @@
 """Render configured ROI zones (and lines) + 0.1 normalized grid onto an image or camera frame."""
 
 import argparse
+import math
 import sys
 from pathlib import Path
 from typing import Optional, Sequence
@@ -45,11 +46,23 @@ def draw_preview(frame: np.ndarray, cfg: dict) -> np.ndarray:
             lx, ly = pts[0][0] + 6, max(24, pts[0][1] + 22)
             cv2.putText(canvas, f"zone:{z.id}", (lx, ly), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 220, 255), 2, cv2.LINE_AA)
 
+    line_hyst = float(an_cfg.get("line_hysteresis", 0.02))
+    band_px = line_hyst * math.hypot(w, h)
     for ln in an_cfg.get("lines") or []:
         if not isinstance(ln, dict):
             continue
         pts = to_pixels(ln.get("points") or [], w, h)
         if len(pts) >= 2:
+            if band_px > 0.0:
+                dx = pts[1][0] - pts[0][0]
+                dy = pts[1][1] - pts[0][1]
+                slen = math.hypot(dx, dy)
+                if slen > 1e-6:
+                    nx, ny = -dy / slen * band_px, dx / slen * band_px
+                    for sign in (-1.0, 1.0):
+                        b0 = (int(round(pts[0][0] + sign * nx)), int(round(pts[0][1] + sign * ny)))
+                        b1 = (int(round(pts[1][0] + sign * nx)), int(round(pts[1][1] + sign * ny)))
+                        cv2.line(canvas, b0, b1, (180, 140, 60), 1)
             cv2.line(canvas, pts[0], pts[1], (255, 180, 0), 2)
             cv2.putText(canvas, f"line:{ln.get('id', '')}", (pts[0][0] + 6, max(24, pts[0][1] - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 180, 0), 2, cv2.LINE_AA)
             inp = ln.get("in_point")

@@ -276,6 +276,7 @@ def main() -> int:
                 default_classes=ev_cfg.get("classes"),
                 rearm_sec=float(an_cfg.get("line_rearm_sec", 2.0)),
                 max_gap_sec=float(an_cfg.get("line_max_gap_sec", 0.5)),
+                hysteresis=float(an_cfg.get("line_hysteresis", 0.02)),
             )
     else:
         if zones_cfg:

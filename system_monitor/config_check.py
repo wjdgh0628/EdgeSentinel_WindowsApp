@@ -229,6 +229,9 @@ def validate_config(cfg: Any) -> List[str]:
     l_gap = an_cfg.get("line_max_gap_sec", 0.5)
     if not _is_number(l_gap) or l_gap <= 0:
         errors.append(f"analytics.line_max_gap_sec invalid: {l_gap!r} (expected > 0)")
+    l_hyst = an_cfg.get("line_hysteresis", 0.02)
+    if not _is_number(l_hyst) or not (0.0 <= l_hyst <= 0.2):
+        errors.append(f"analytics.line_hysteresis invalid: {l_hyst!r} (expected 0..0.2)")
     st_int = an_cfg.get("status_interval_sec", 1.0)
     if not _is_number(st_int) or not (0.2 <= st_int <= 10.0):
         errors.append(f"analytics.status_interval_sec invalid: {st_int!r} (expected 0.2..10)")

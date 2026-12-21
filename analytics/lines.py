@@ -1,9 +1,10 @@
-"""Virtual line crossing detector and cumulative counter (stdlib-only)."""
+"""Virtual line crossing detector with committed-side + distance hysteresis band (stdlib-only)."""
 
 from dataclasses import dataclass
+import math
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-from .geometry import EPS, segments_intersect, side, to_pixels
+from .geometry import EPS, anchor_point, segments_intersect, side, to_pixels
 from .tracker import Track
 
 
@@ -47,7 +48,7 @@ def load_lines(raw_lines: Optional[Sequence[Dict[str, Any]]]) -> List[LineConfig
 
 
 class LineCounter:
-    """Detects directional line crossings using track bottom-center history."""
+    """Detects directional line crossings using committed side + signed-distance hysteresis band."""
 
     def __init__(
         self,
@@ -55,11 +56,13 @@ class LineCounter:
         default_classes: Optional[Iterable[str]] = None,
         rearm_sec: float = 2.0,
         max_gap_sec: float = 0.5,
+        hysteresis: float = 0.02,
     ) -> None:
         self.lines: List[LineConfig] = list(lines)
         self.default_classes = set(default_classes) if default_classes else None
         self.rearm_sec = max(0.0, float(rearm_sec))
         self.max_gap_sec = max(0.0, float(max_gap_sec))
+        self.hysteresis = max(0.0, float(hysteresis))
         self.counts: Dict[str, Dict[str, Dict[str, int]]] = {
             ln.id: {"in": {}, "out": {}} for ln in self.lines
         }
@@ -82,45 +85,91 @@ class LineCounter:
 
         width, height = int(frame_size[0]), int(frame_size[1])
         t = float(now)
+        band_px = self.hysteresis * math.hypot(width, height)
+
         line_geom = {}
         for ln in self.lines:
             p1, p2 = to_pixels(ln.points, width, height)
             in_px = to_pixels([ln.in_point], width, height)[0]
-            s_in = side((float(in_px[0]), float(in_px[1])), (float(p1[0]), float(p1[1])), (float(p2[0]), float(p2[1])))
-            line_geom[ln.id] = ((float(p1[0]), float(p1[1])), (float(p2[0]), float(p2[1])), s_in)
+            la = (float(p1[0]), float(p1[1]))
+            lb = (float(p2[0]), float(p2[1]))
+            seg_len = math.hypot(lb[0] - la[0], lb[1] - la[1])
+            s_in = side((float(in_px[0]), float(in_px[1])), la, lb)
+            line_geom[ln.id] = (la, lb, seg_len, s_in)
 
         events: List[LineEvent] = []
         for tr in tracks:
-            if not tr.confirmed or len(tr.history) < 2:
+            if not tr.confirmed:
                 continue
-            t_prev, px, py = tr.history[-2]
-            t_curr, cx, cy = tr.history[-1]
-            if self.max_gap_sec > 0.0 and (t_curr - t_prev) > self.max_gap_sec:
-                continue
+            if tr.history:
+                t_curr, cx, cy = tr.history[-1]
+                pt = (float(cx), float(cy))
+                is_gap = (
+                    len(tr.history) >= 2
+                    and self.max_gap_sec > 0.0
+                    and (float(t_curr) - float(tr.history[-2][0])) > self.max_gap_sec
+                )
+            else:
+                pt = anchor_point(tr.bbox)
+                is_gap = False
 
             l_meta = tr.meta.setdefault("lines", {})
             for ln in self.lines:
                 if not self._allowed_for_line(ln, tr.class_name):
                     continue
-                la, lb, s_in = line_geom[ln.id]
-                if abs(s_in) <= EPS:
-                    continue
-                s_prev = side((px, py), la, lb)
-                s_curr = side((cx, cy), la, lb)
-                # Require actual side sign change across the line segment
-                if not ((s_prev > EPS and s_curr < -EPS) or (s_prev < -EPS and s_curr > EPS)):
-                    continue
-                if not segments_intersect((px, py), (cx, cy), la, lb):
+                la, lb, seg_len, s_in = line_geom[ln.id]
+                if seg_len <= EPS or abs(s_in) <= EPS:
                     continue
 
-                prev_state = l_meta.get(ln.id)
-                if prev_state is not None:
-                    last_at = prev_state.get("last_cross_at")
-                    if last_at is not None and (t - float(last_at)) < self.rearm_sec:
-                        continue
+                st = l_meta.get(ln.id)
+                if st is None:
+                    st = {
+                        "side": None,
+                        "side_point": None,
+                        "last_cross_at": None,
+                        "last_direction": None,
+                    }
+                    l_meta[ln.id] = st
 
-                direction = "in" if ((s_curr > 0.0) == (s_in > 0.0)) else "out"
-                l_meta[ln.id] = {"last_cross_at": t, "last_direction": direction}
+                dist = side(pt, la, lb) / seg_len
+                in_band = abs(dist) < band_px or abs(dist) <= EPS
+                cur_side = None if in_band else (1 if dist > 0.0 else -1)
+
+                # After occlusion jump (> max_gap_sec), re-anchor committed side without counting
+                if is_gap:
+                    st["side"] = cur_side
+                    st["side_point"] = pt if cur_side is not None else None
+                    continue
+
+                if cur_side is None:
+                    # Inside hysteresis band: keep committed side unchanged
+                    continue
+
+                if st["side"] is None:
+                    st["side"] = cur_side
+                    st["side_point"] = pt
+                    continue
+
+                if cur_side == st["side"]:
+                    st["side_point"] = pt
+                    continue
+
+                # Opposite side outside hysteresis band -> crossing candidate
+                prev_pt = st["side_point"]
+                # Always update committed side/point even if blocked by rearm_sec so direction stays consistent
+                st["side"] = cur_side
+                st["side_point"] = pt
+
+                if prev_pt is None or not segments_intersect(prev_pt, pt, la, lb):
+                    continue
+
+                last_at = st.get("last_cross_at")
+                if last_at is not None and (t - float(last_at)) < self.rearm_sec:
+                    continue
+
+                direction = "in" if ((cur_side > 0) == (s_in > 0.0)) else "out"
+                st["last_cross_at"] = t
+                st["last_direction"] = direction
                 bucket = self.counts[ln.id][direction]
                 bucket[tr.class_name] = bucket.get(tr.class_name, 0) + 1
                 events.append(LineEvent(line=ln, track=tr, direction=direction))

@@ -97,3 +97,12 @@
     - 기록된 이벤트: `16:43:21.643+09:00` `person` `0.76` `{"line_id": "door", "line_name": "출입문", "direction": "in", "track_id": 28}` `bbox=[17, 4, 1272, 491]` `snapshot_path=None`
     - `analytics.json`(`lines.door: {in: 1, out: 0}`), `show_status.py`(`lines=door:1/0`), DB `line_counts()`(`[{'line_id': 'door', 'direction': 'in', 'class_name': 'person', 'count': 1}]`) 3곳 모두 정확히 일치
     - **미탐지 4회 원인 추정:** 근접 화각에서 사람 박스가 화면 가로 대부분(`[17, 4, 1272, 491]`)을 차지해 하단 중심점 `cx`가 화면 중앙(`x=640`) 부근에 머물거나 프레임 경계 이탈로 트랙이 끊겨 `x=0.50` 선분을 연속 횡단하지 못함(전신이 보이는 원거리 화각 필요)
+
+### Day 3 보완 (2026-12-21)
+
+- **변경 요약:**
+  - `analytics/lines.py`, `config/config.yaml`, `system_monitor/config_check.py`, `ai_engine/main.py`: 라인 통과 판정을 **"확정된 쪽(`side`, `side_point`) + 거리 히스테리시스 띠(`analytics.line_hysteresis: 0.02`, 0~0.2 검증)"** 방식으로 교체. 기준점이 라인 위에 정확히 떨어져 통과가 누락되던 문제와 라인 위에 서 있을 때 2초마다 반복 카운트되던 문제를 함께 해결. `line_max_gap_sec` 초과 가림 점프 시 `side`/`side_point`를 현재 위치로 재설정, `rearm_sec`으로 막힌 통과도 `side`를 갱신해 방향 꼬임 방지
+  - `scripts/zone_preview.py`: 라인 양옆에 히스테리시스 띠 경계선(얇은 선 2개) 표시 추가
+  - `tests/test_week7.py`: 기존 `test_34`~`test_40`을 확정 쪽 + 히스테리시스 띠 다중 프레임 규칙에 맞게 갱신하고, 신규 5건(`test_45`~`test_49`: 4/5/6/7/10/20px 정확 도달, 라인 위 ±8px 30초 서 있기 0건, 띠 안 복귀 0건, 느린 왕복 `in`/`out`, `line_hysteresis` 범위 검사) 추가
+- **전체 테스트:** **204/204 통과 (`5.530s`)**
+- **Orange Pi 서비스 확인:** `edgesentinel-ai` 재시작 후 `show_status.py` `ai_engine: ok`, `overall=ok`, `/dev/shm/edgesentinel/analytics.json` 정상 갱신, 오류 로그 0건 확인 *(사람 직접 횡단 시험은 원격 실시간 미리보기·영상 재생 단계에서 진행)*
