@@ -843,5 +843,65 @@ class TestWeek4Sensors(unittest.TestCase):
         self.assertEqual({r["sensor_id"] for r in latest}, {"env-01", "env-02"})
 
 
+    def test_millisecond_ts_distinct_and_second_precision_counter(self):
+        from datetime import datetime, timedelta, timezone
+        from iot_gateway.sensors import SensorIngestor
+
+        kst = timezone(timedelta(hours=9))
+        fixed_dt = datetime(2026, 12, 21, 10, 0, 0, tzinfo=kst)
+        ing = SensorIngestor(self.repo, self.cfg, clock=lambda: 10.0, wall_clock=lambda: fixed_dt)
+
+        # Two readings in the same second with different milliseconds -> both saved
+        p1 = json.dumps({
+            "schema_version": 1, "sensor_id": "env-01", "type": "temperature",
+            "value": 24.0, "unit": "C", "ts": "2026-12-21T10:00:00.100+09:00",
+        })
+        p2 = json.dumps({
+            "schema_version": 1, "sensor_id": "env-01", "type": "temperature",
+            "value": 24.1, "unit": "C", "ts": "2026-12-21T10:00:00.200+09:00",
+        })
+        self.assertTrue(ing.handle_message("edgesentinel/sensor/env-01/data", p1)["accepted"])
+        self.assertTrue(ing.handle_message("edgesentinel/sensor/env-01/data", p2)["accepted"])
+        self.assertEqual(ing.saved, 2)
+        self.assertEqual(ing.duplicate, 0)
+        self.assertEqual(ing.ts_second_precision, 0)
+
+        # Exact same ms ts -> duplicate
+        r_dup = ing.handle_message("edgesentinel/sensor/env-01/data", p2)
+        self.assertFalse(r_dup["accepted"])
+        self.assertEqual(r_dup["reason"], "duplicate")
+        self.assertEqual(ing.duplicate, 1)
+
+        # Second-precision ts (no fractional part) -> accepted and increments ts_second_precision
+        p_sec = json.dumps({
+            "schema_version": 1, "sensor_id": "env-01", "type": "temperature",
+            "value": 24.2, "unit": "C", "ts": "2026-12-21T10:00:01+09:00",
+        })
+        self.assertTrue(ing.handle_message("edgesentinel/sensor/env-01/data", p_sec)["accepted"])
+        self.assertEqual(ing.ts_second_precision, 1)
+        self.assertEqual(ing.snapshot_status()["stats"]["ts_second_precision"], 1)
+
+    def test_migrate_skips_dedup_delete_when_unique_index_exists(self):
+        from database.db import migrate
+
+        db_file = Path(self.tmp.name) / "already_migrated.db"
+        repo = EventRepository(db_file)
+        repo.save_reading("env-01", "temperature", 24.0, "C", "2026-12-21T10:00:00.000+09:00")
+
+        executed_sql = []
+        conn = sqlite3.connect(str(db_file))
+        conn.set_trace_callback(executed_sql.append)
+        try:
+            migrate(conn)
+        finally:
+            conn.set_trace_callback(None)
+            conn.close()
+
+        self.assertFalse(
+            any("DELETE FROM sensor_readings" in sql for sql in executed_sql),
+            f"Unexpected DELETE executed during migrate(): {executed_sql}",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

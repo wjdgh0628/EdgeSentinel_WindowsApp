@@ -71,17 +71,21 @@ def migrate(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_events_uplink ON events(uplink_forwarded_at, captured_at)"
     )
     conn.executescript(SENSOR_SCHEMA)
-    # Deduplicate existing rows (keep smallest id per sensor_id, type, measured_at) before creating unique index
-    conn.execute(
-        "DELETE FROM sensor_readings "
-        "WHERE id NOT IN ("
-        "    SELECT MIN(id) FROM sensor_readings GROUP BY sensor_id, type, measured_at"
-        ")"
-    )
-    conn.execute(
-        "CREATE UNIQUE INDEX IF NOT EXISTS ux_sensor_reading "
-        "ON sensor_readings(sensor_id, type, measured_at)"
-    )
+    has_ux = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='index' AND name='ux_sensor_reading'"
+    ).fetchone()
+    if not has_ux:
+        # Run one-time deduplication before creating unique index
+        conn.execute(
+            "DELETE FROM sensor_readings "
+            "WHERE id NOT IN ("
+            "    SELECT MIN(id) FROM sensor_readings GROUP BY sensor_id, type, measured_at"
+            ")"
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ux_sensor_reading "
+            "ON sensor_readings(sensor_id, type, measured_at)"
+        )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_sensor_measured "
         "ON sensor_readings(measured_at)"

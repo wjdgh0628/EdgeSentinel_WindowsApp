@@ -94,10 +94,12 @@ def validate_reading(
     max_skew = float(cfg.get("max_clock_skew_sec", 300))
     ts_raw = data.get("ts")
     ts_replaced = False
+    ts_second_precision = False
     measured_dt = ref_kst
     if isinstance(ts_raw, str) and ts_raw.strip():
+        ts_clean = ts_raw.strip()
         try:
-            parsed = datetime.fromisoformat(ts_raw.strip())
+            parsed = datetime.fromisoformat(ts_clean)
             if parsed.tzinfo is None:
                 parsed = parsed.replace(tzinfo=KST)
             parsed_kst = parsed.astimezone(KST)
@@ -106,6 +108,7 @@ def validate_reading(
                 measured_dt = ref_kst
             else:
                 measured_dt = parsed_kst
+                ts_second_precision = "." not in ts_clean
         except ValueError:
             ts_replaced = True
             measured_dt = ref_kst
@@ -120,6 +123,7 @@ def validate_reading(
         "unit": str(unit),
         "measured_at": measured_dt.isoformat(timespec="milliseconds"),
         "ts_replaced": ts_replaced,
+        "ts_second_precision": ts_second_precision,
     }, None
 
 
@@ -142,6 +146,7 @@ class SensorIngestor:
 
         self.rejected: Dict[str, int] = {}
         self.ts_replaced: int = 0
+        self.ts_second_precision: int = 0
         self.saved: int = 0
         self.duplicate: int = 0
         self.db_failed: int = 0
@@ -241,6 +246,8 @@ class SensorIngestor:
 
         if reading["ts_replaced"]:
             self.ts_replaced += 1
+        if reading.get("ts_second_precision"):
+            self.ts_second_precision += 1
         self.saved += 1
 
         sid = reading["sensor_id"]
@@ -331,6 +338,7 @@ class SensorIngestor:
                 "queue_dropped": int(queue_dropped),
                 "alerts_created": self.alerts_created,
                 "ts_replaced": self.ts_replaced,
+                "ts_second_precision": self.ts_second_precision,
                 "inbox_backlog": int(inbox_backlog),
             },
         }

@@ -212,7 +212,7 @@
 
 ### 중복 정책 및 `ts` 필수 권장
 - **중복 기준:** `(sensor_id, type, measured_at)` 복합 유니크 인덱스(`ux_sensor_reading`) + `INSERT OR IGNORE`로 동일 측정값의 중복 저장 및 중복 알림을 방지합니다.
-- **`ts` 필수 권장 (한계):** `ts`가 누락되거나 `max_clock_skew_sec`(300초)를 초과해 게이트웨이 수신 시각으로 대체된 메시지는 재전송 시 수신 시각이 달라져 중복을 거르지 못합니다. **모든 외부 센서는 정확한 `ts` 필드를 반드시 포함해 발행해야 합니다.**
+- **`ts` 고유성 및 밀리초 정밀도 권장:** `ts`는 리딩마다 고유해야 하며(밀리초 정밀도 권장, 예: `2026-12-21T10:00:00.123+09:00`), 같은 센서·`type`·`ts`는 재전송 중복으로 보고 저장하지 않습니다. 초 단위 `ts`가 유입되면 거부하지 않고 `stats.ts_second_precision` 카운터를 증가시켜 운영 중 탐지할 수 있습니다. `ts`가 누락되거나 `max_clock_skew_sec`(300초)를 초과해 게이트웨이 수신 시각으로 대체된 메시지는 재전송 시 수신 시각이 달라져 중복을 거르지 못하므로 **모든 외부 센서는 정확한 밀리초 `ts`를 포함해 발행해야 합니다.**
 
 ### `/dev/shm/edgesentinel/sensors.json`의 `stats` 필드
 ```json
@@ -226,6 +226,7 @@
   "queue_dropped": 0,
   "alerts_created": 0,
   "ts_replaced": 0,
+  "ts_second_precision": 0,
   "inbox_backlog": 0
 }
 ```

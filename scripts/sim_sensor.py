@@ -58,7 +58,7 @@ def main() -> int:
     try:
         for i in range(1, args.count + 1):
             ts_dt = datetime.now(KST) + timedelta(seconds=args.skew_sec)
-            ts_str = ts_dt.isoformat(timespec="seconds")
+            ts_str = ts_dt.isoformat(timespec="milliseconds")
 
             if args.bad_every > 0 and (i % args.bad_every == 0):
                 mode = bad_idx % 3

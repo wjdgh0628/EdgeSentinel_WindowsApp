@@ -75,12 +75,13 @@
   - **Part 5 (배치 보존 삭제):** `idx_sensor_measured` 인덱스 추가 및 `delete_readings_before()`를 5,000건 배치별 별도 트랜잭션 삭제로 전환. *(VACUUM은 수행하지 않음 — DB 파일 크기는 줄지 않지만 빈 페이지가 재사용되어 30일 이후 크기가 평탄해짐)*
 - **단위 테스트:**
   - 명령: `python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py -v`
-  - 결과: **69/69 통과 (`0.253s`)**
+  - 결과: **71/71 통과 (`0.269s`)**
 - **Orange Pi 실기기 짧은 검증 (`2026-12-21 09:42:11 ~ 09:46:17 KST`):**
   1. **기본 수집 (`09:42:15 ~ 09:42:28 KST`):** `sim_sensor.py --count 10 --interval 1 --sensor-id env-p6-1` → `sensor_readings` `0 → 10`건, `sensors.json` `stats.received=10, saved=10, inbox_backlog=0` (**통과**)
   2. **gateway 재시작 중 수집 & 상태 복원 (`09:42:28 ~ 09:42:44 KST`):** `edgesentinel-gateway` 중지 상태에서 `env-p6-2` 10건 발행 → 재시작 후 **10건 전부 저장**(`clean_session=False` 세션 유지), `sensors.json`에 기존 센서 11개 즉시 복원 확인 (**통과**)
   3. **DB 쓰기 장애 (`09:42:44 ~ 09:43:13 KST`):** `BEGIN EXCLUSIVE` 25초 유지 중 `env-p6-3` 5건 발행 → `db_failed=3` 및 fallback/retry 동작 확인, `ROLLBACK` 해제 후 **5건 전부 저장(누락 0, `queue_dropped=0`, `inbox_backlog=0`)** (**통과**)
-  4. **급증 2,000건 (`09:43:13 ~ 09:44:02 KST`):** `sim_sensor.py --count 2000 --interval 0 --sensor-id env-p6-4` → 1초 내 drain 완료, `saved(42) + duplicate(1958) + rejected_total(0) + queue_dropped(0) = 2000 == received(2000)`, `inbox_backlog=0` (**통과**)
+  4. **급증 2,000건 (`10:27:57 ~ 10:28:46 KST`):** `sim_sensor.py --count 2000 --interval 0 --sensor-id env-p6-4ms` → 2초 내 drain 완료, `saved=2000, duplicate=0, rejected_total=0, queue_dropped=0, ts_second_precision=0, inbox_backlog=0` (DB 2,000건 일치) (**통과**)
+     - *(참고: 최초 시험(`09:43:13`)의 `saved=42, duplicate=1958`은 시뮬레이터가 `ts`를 초 단위(`timespec="seconds"`)로 발행해 같은 초 리딩이 유니크 키에 걸린 문제였으며, 밀리초 정밀도(`timespec="milliseconds"`)로 수정 후 2,000건 전량 저장 확인. 또한 `migrate()`는 `ux_sensor_reading` 미존재 시에만 중복 정리 DELETE를 1회 실행하도록 보완함)*
   5. **MQTT 브로커 재시작 (`09:44:02 ~ 09:44:13 KST`):** `systemctl restart mosquitto` → `Unexpected MQTT disconnection (rc=1)` 후 3초 만에 자동 재연결·재구독, 이후 `env-p6-5` 3건 정상 저장 확인 (**통과**)
   6. **`gateway_stale` 감지 (`09:44:34 ~ 09:46:17 KST`):** `edgesentinel-gateway` 중지 95초 후 `edgesentinel/system/health`에서 `components.sensors: {"status": "gateway_stale"}`, 전체 `status: "ok"` 유지 → gateway 재시작 후 복귀 및 서비스 4종 `active` 확인 (**통과**)
   7. **보존 삭제 — 복사본 DB (`09:44:13 KST`):** `/tmp/test_retention.db` 복사본에 31일 전 리딩 5건 추가 후 `delete_readings_before(cutoff, batch_size=2)` 실행 → `deleted=5`, 오래된 행 `0`, 최신 리딩 `107`건 보존 확인 후 복사본 삭제 (**통과**)

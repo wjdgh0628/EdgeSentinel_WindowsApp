@@ -43,7 +43,7 @@ EdgeSentinel/
 ├── deploy/                # edgesentinel-{ai,monitor,recovery,gateway}.service
 ├── config/config.yaml     # 단일 설정 파일
 ├── scripts/               # init_db, inspect_events, collect_calib, verify_npu_detector, verify_mqtt, sim_sensor
-├── tests/                 # 단위 테스트(69개) + 실기기 통합 테스트(2개)
+├── tests/                 # 단위 테스트(71개) + 실기기 통합 테스트(2개)
 ├── docs/                  # mqtt_topics.md, model_card.md, week2_results.md, week3_results.md, week4_results.md
 └── requirements.txt
 ```
@@ -100,7 +100,7 @@ python3 scripts/sim_sensor.py --count 9 --interval 1 --sensor-id env-02 --bad-ev
 ## 4. 테스트 실행
 
 ```bash
-# 단위 테스트 (Mock 기반 — 69/69 통과)
+# 단위 테스트 (Mock 기반 — 71/71 통과)
 python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py -v
 
 # 실기기 통합 테스트 (서비스 중지 상태에서 실행)
