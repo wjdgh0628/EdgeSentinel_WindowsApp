@@ -1,9 +1,10 @@
 """Entry point for running the EdgeSentinel read-only FastAPI backend."""
 
+import argparse
 import logging
 import sys
 from pathlib import Path
-from typing import Mapping, Optional
+from typing import Mapping, Optional, Sequence
 
 import uvicorn
 import yaml
@@ -15,6 +16,16 @@ if str(ROOT) not in sys.path:
 from backend.app import create_app, resolve_auth_token
 from backend.settings import BackendSettings, load_settings
 from system_monitor.config_check import validate_config
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="EdgeSentinel read-only FastAPI backend")
+    parser.add_argument(
+        "--config",
+        default=str(ROOT / "config" / "config.yaml"),
+        help="Path to YAML configuration file (default: config/config.yaml)",
+    )
+    return parser.parse_args(argv)
 
 
 def run_server(
@@ -46,20 +57,25 @@ def run_server(
     return 0
 
 
-def main(config_path: Path = ROOT / "config" / "config.yaml") -> int:
+def main(config_path: Optional[Path] = None, argv: Optional[Sequence[str]] = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     logger = logging.getLogger("edgesentinel.backend")
+    if config_path is None:
+        args = parse_args(argv)
+        cfg_path = Path(args.config)
+    else:
+        cfg_path = Path(config_path)
     try:
-        raw_cfg = yaml.safe_load(Path(config_path).read_text(encoding="utf-8"))
+        raw_cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
-        logger.error("Failed to load config %s: %s", config_path, exc)
+        logger.error("Failed to load config %s: %s", cfg_path, exc)
         return 2
     cfg_errors = validate_config(raw_cfg)
     if cfg_errors:
         for err in cfg_errors:
             logger.error("Invalid config: %s", err)
         return 2
-    settings = load_settings(Path(config_path), ROOT)
+    settings = load_settings(cfg_path, ROOT)
     return run_server(settings)
 
 

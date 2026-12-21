@@ -256,6 +256,75 @@
     font-size: 0.85rem;
   }
   .kv-k { color: var(--muted); }
+  .analytics-grid {
+    display: grid;
+    grid-template-columns: 1fr 1.15fr 1.15fr;
+    gap: 12px;
+    margin-bottom: 16px;
+    align-items: stretch;
+  }
+  .an-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .an-card.stale { opacity: 0.72; border-color: var(--unk); }
+  .an-metrics {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 10px;
+    font-size: 0.85rem;
+  }
+  .an-metric {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 8px;
+  }
+  .an-metric-lbl { font-size: 0.74rem; color: var(--muted); }
+  .an-metric-val { font-size: 0.98rem; font-weight: 700; margin-top: 2px; }
+  .an-sublist { font-size: 0.82rem; color: var(--text); display: flex; flex-direction: column; gap: 4px; }
+  .preview-wrap {
+    background: #020617;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    min-height: 168px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .preview-img {
+    width: 100%;
+    max-height: 220px;
+    object-fit: contain;
+    display: none;
+  }
+  .preview-img.show { display: block; }
+  .preview-msg { color: var(--muted); font-size: 0.84rem; padding: 16px; text-align: center; }
+  .cfg-tags { display: flex; flex-wrap: wrap; gap: 6px; font-size: 0.76rem; color: var(--muted); }
+  .cfg-tag {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 2px 7px;
+  }
+  .line-canvas {
+    width: 100%;
+    height: 168px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    display: block;
+  }
+  .line-hover { font-size: 0.82rem; color: #38bdf8; min-height: 1.2em; }
+  @media (max-width: 1024px) {
+    .analytics-grid { grid-template-columns: 1fr; }
+  }
   @media (max-width: 800px) {
     .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .grid-main { grid-template-columns: 1fr; }
@@ -282,6 +351,37 @@
   <div id="statusCards" class="cards"></div>
   <div id="warningsBar" class="warnings-bar"></div>
   <div id="statsLine" class="stats-line">오늘 통계 불러오는 중...</div>
+
+  <div class="analytics-grid">
+    <div id="analyticsLiveCard" class="an-card">
+      <div class="card-head">
+        <span class="card-title">실시간 분석</span>
+        <span id="analyticsLivePill" class="pill st-gray">대기</span>
+      </div>
+      <div id="analyticsLiveBody" class="an-sublist">분석 상태 불러오는 중...</div>
+    </div>
+
+    <div id="analyticsPreviewCard" class="an-card">
+      <div class="card-head">
+        <span class="card-title">구역·라인 미리보기</span>
+        <span id="previewAgePill" class="pill st-gray">-</span>
+      </div>
+      <div class="preview-wrap">
+        <img id="previewImg" class="preview-img" alt="구역·라인 실시간 미리보기">
+        <div id="previewMsg" class="preview-msg">미리보기 불러오는 중...</div>
+      </div>
+      <div id="analyticsCfgTags" class="cfg-tags"></div>
+    </div>
+
+    <div id="lineTrendCard" class="an-card">
+      <div class="card-head">
+        <span class="card-title">라인 통과 추이 (최근 24시간)</span>
+        <select id="lineSelect" aria-label="라인 선택" style="display:none;"></select>
+      </div>
+      <canvas id="lineChartCanvas" class="line-canvas" width="420" height="168"></canvas>
+      <div id="lineHoverInfo" class="line-hover">막대에 마우스를 올리면 시간대별 수치를 표시합니다.</div>
+    </div>
+  </div>
 
   <div class="grid-main">
     <section>
@@ -366,7 +466,18 @@
     filterGen: 0,
     pendingReset: false,
     authPending: false,
-    inFlight: { status: false, events: false, sensors: false, chart: false, stats: false },
+    analyticsCfg: { mode: "track", zones: [], lines: [] },
+    zoneNameMap: {},
+    lineNameMap: {},
+    previewBlobUrl: null,
+    previewStaleSec: 30,
+    lineSeriesData: [],
+    lineChartBars: [],
+    selectedLineId: "",
+    lineGen: 0,
+    previewGen: 0,
+    analyticsGen: 0,
+    inFlight: { status: false, events: false, sensors: false, chart: false, stats: false, analyticsLive: false, preview: false, lineTrend: false },
     timers: {},
   };
 
@@ -535,10 +646,41 @@
     }
   }
 
+  const EVENT_TYPE_LABELS = {
+    zone_enter: "구역 진입",
+    zone_dwell: "구역 체류",
+    zone_exit: "구역 이탈",
+    line_cross: "라인 통과",
+  };
+
+  function formatEventType(t) {
+    return EVENT_TYPE_LABELS[t] || t;
+  }
+
+  function formatDirection(dir) {
+    if (dir === "in") return "들어감";
+    if (dir === "out") return "나감";
+    return dir || "-";
+  }
+
+  function eventAnalyticsSummary(ev) {
+    const d = (ev && ev.details && typeof ev.details === "object") ? ev.details : null;
+    if (!d) return "";
+    if (ev.event_type === "line_cross" && d.line_id) {
+      const lname = d.line_name || state.lineNameMap[d.line_id] || d.line_id;
+      return " · " + lname + " (" + formatDirection(d.direction) + ")";
+    }
+    if ((ev.event_type === "zone_enter" || ev.event_type === "zone_dwell" || ev.event_type === "zone_exit") && d.zone_id) {
+      const zname = d.zone_name || state.zoneNameMap[d.zone_id] || d.zone_id;
+      return " · " + zname;
+    }
+    return "";
+  }
+
   function makeEventRow(ev, isNew) {
     const tr = el("tr", isNew ? "highlight" : "");
     tr.appendChild(el("td", "", fmtShortTime(ev.captured_at)));
-    tr.appendChild(el("td", "", ev.event_type));
+    tr.appendChild(el("td", "", formatEventType(ev.event_type) + eventAnalyticsSummary(ev)));
     tr.appendChild(el("td", "", ev.class_name));
     tr.appendChild(el("td", "", Math.round((ev.confidence || 0) * 100) + "%"));
     tr.appendChild(el("td", "", ev.source === "sensor" ? "센서" : "카메라"));
@@ -693,7 +835,7 @@
       sel.appendChild(el("option", "", "전체 유형"));
       sel.firstChild.value = "";
       for (const t of types) {
-        const opt = el("option", "", t);
+        const opt = el("option", "", formatEventType(t));
         opt.value = t;
         sel.appendChild(opt);
       }
@@ -724,7 +866,7 @@
       const ev = await apiFetch("/api/events/" + encodeURIComponent(eventId), false);
       const rows = [
         ["event_id", ev.event_id],
-        ["유형 / 클래스", ev.event_type + " / " + ev.class_name],
+        ["유형 / 클래스", formatEventType(ev.event_type) + " (" + ev.event_type + ") / " + ev.class_name],
         ["신뢰도", Math.round((ev.confidence || 0) * 100) + "%"],
         ["출처 / 장치", ev.source + " / " + ev.camera_id],
         ["bbox", JSON.stringify(ev.bbox || [])],
@@ -736,17 +878,36 @@
       ];
       if (ev.details && typeof ev.details === "object") {
         const d = ev.details;
-        const r = d.rule || {};
-        const h = Number(r.hysteresis || 0);
-        const isGt = r.op === ">" || r.op === ">=";
-        const clrVal = isGt ? (Number(r.value) - h) : (Number(r.value) + h);
-        const clrDir = isGt ? "이하" : "이상";
-        const condStr = (r.op && r.value != null)
-          ? (" / 조건 " + r.op + " " + r.value + " (해제 " + clrVal + " " + clrDir + ")")
-          : "";
-        rows.push(["측정 상세", "값 " + d.value + " " + (d.unit || "") + condStr + (d.reminder ? " [리마인더]" : "")]);
-        if (d.duration_sec != null) {
-          rows.push(["지속 시간", d.duration_sec + " 초 (시작: " + (d.alert_since || "-") + ")"]);
+        if (d.track_id != null) {
+          rows.push(["트랙 ID", "#" + d.track_id]);
+        }
+        if (d.zone_id) {
+          const zname = d.zone_name || state.zoneNameMap[d.zone_id] || d.zone_id;
+          rows.push(["구역", zname + " (" + d.zone_id + ")"]);
+        }
+        if (d.line_id) {
+          const lname = d.line_name || state.lineNameMap[d.line_id] || d.line_id;
+          rows.push(["라인", lname + " (" + d.line_id + ")"]);
+        }
+        if (d.direction) {
+          rows.push(["통과 방향", formatDirection(d.direction)]);
+        }
+        if (d.dwell_sec != null) {
+          rows.push(["체류 시간", d.dwell_sec + " 초"]);
+        }
+        if (d.value !== undefined) {
+          const r = d.rule || {};
+          const h = Number(r.hysteresis || 0);
+          const isGt = r.op === ">" || r.op === ">=";
+          const clrVal = isGt ? (Number(r.value) - h) : (Number(r.value) + h);
+          const clrDir = isGt ? "이하" : "이상";
+          const condStr = (r.op && r.value != null)
+            ? (" / 조건 " + r.op + " " + r.value + " (해제 " + clrVal + " " + clrDir + ")")
+            : "";
+          rows.push(["측정 상세", "값 " + d.value + " " + (d.unit || "") + condStr + (d.reminder ? " [리마인더]" : "")]);
+          if (d.duration_sec != null) {
+            rows.push(["지속 시간", d.duration_sec + " 초 (시작: " + (d.alert_since || "-") + ")"]);
+          }
         }
       }
       clearChildren(details);
@@ -985,6 +1146,301 @@
     }
   }
 
+  async function loadAnalyticsConfig() {
+    if (state.authPending) return;
+    try {
+      const cfg = await apiFetch("/api/analytics/config", false);
+      state.analyticsCfg = cfg || { mode: "track", zones: [], lines: [] };
+      state.zoneNameMap = {};
+      state.lineNameMap = {};
+      for (const z of (state.analyticsCfg.zones || [])) {
+        if (z && z.id) state.zoneNameMap[z.id] = z.name || z.id;
+      }
+      for (const l of (state.analyticsCfg.lines || [])) {
+        if (l && l.id) state.lineNameMap[l.id] = l.name || l.id;
+      }
+      renderAnalyticsConfigTags();
+      syncLineSelector();
+    } catch (_) {}
+  }
+
+  function renderAnalyticsConfigTags() {
+    const box = document.getElementById("analyticsCfgTags");
+    clearChildren(box);
+    const zones = state.analyticsCfg.zones || [];
+    const lines = state.analyticsCfg.lines || [];
+    if (zones.length === 0 && lines.length === 0) {
+      box.appendChild(el("span", "meta", "설정된 구역·라인 없음"));
+      return;
+    }
+    for (const z of zones) {
+      box.appendChild(el("span", "cfg-tag", "구역: " + (z.name || z.id)));
+    }
+    for (const l of lines) {
+      box.appendChild(el("span", "cfg-tag", "라인: " + (l.name || l.id)));
+    }
+  }
+
+  function renderAnalyticsLive(data) {
+    const card = document.getElementById("analyticsLiveCard");
+    const pill = document.getElementById("analyticsLivePill");
+    const body = document.getElementById("analyticsLiveBody");
+    clearChildren(body);
+    if (!data || data.available === false) {
+      card.classList.add("stale");
+      pill.className = "pill st-gray";
+      pill.textContent = "없음";
+      body.appendChild(el("div", "meta", "분석 정보 없음(filter 모드이거나 AI 엔진 중지)"));
+      return;
+    }
+    if (data.stale) {
+      card.classList.add("stale");
+      pill.className = "pill st-gray";
+      pill.textContent = "분석 상태 오래됨";
+    } else {
+      card.classList.remove("stale");
+      pill.className = "pill st-green";
+      pill.textContent = data.mode === "track" ? "추적 중" : String(data.mode || "ok");
+    }
+
+    const metrics = el("div", "an-metrics");
+    const tracks = data.tracks || {};
+    const addMetric = (lbl, val) => {
+      const m = el("div", "an-metric");
+      m.appendChild(el("div", "an-metric-lbl", lbl));
+      m.appendChild(el("div", "an-metric-val", val));
+      metrics.appendChild(m);
+    };
+    addMetric("FPS / 추론", (data.fps ?? "-") + " fps · " + (data.infer_ms_avg ?? "-") + " ms");
+    addMetric("현재 객체", "person " + (tracks.person ?? 0) + " · car " + (tracks.car ?? 0));
+    body.appendChild(metrics);
+
+    const zEntries = Object.entries(data.zones || {});
+    if (zEntries.length > 0) {
+      const zStr = zEntries.map(([zid, z]) => (z.name || state.zoneNameMap[zid] || zid) + ": " + (z.occupancy ?? 0)).join(", ");
+      body.appendChild(el("div", "", "구역 인원: " + zStr));
+    }
+    const lEntries = Object.entries(data.lines || {});
+    if (lEntries.length > 0) {
+      const lStr = lEntries.map(([lid, l]) => (l.name || state.lineNameMap[lid] || lid) + " 들어감 " + (l.in ?? 0) + " / 나감 " + (l.out ?? 0)).join(", ");
+      body.appendChild(el("div", "", "라인(시작 이후): " + lStr));
+    }
+  }
+
+  async function pollAnalyticsLive() {
+    if (state.authPending || state.inFlight.analyticsLive) return;
+    state.inFlight.analyticsLive = true;
+    const gen = state.analyticsGen;
+    try {
+      const data = await apiFetch("/api/analytics/live", false);
+      if (gen !== state.analyticsGen) return;
+      renderAnalyticsLive(data);
+    } catch (_) {
+    } finally {
+      state.inFlight.analyticsLive = false;
+    }
+  }
+
+  function showPreviewMessage(msg, pillText) {
+    const img = document.getElementById("previewImg");
+    const msgEl = document.getElementById("previewMsg");
+    const pill = document.getElementById("previewAgePill");
+    img.classList.remove("show");
+    msgEl.style.display = "block";
+    msgEl.textContent = msg;
+    pill.className = "pill st-gray";
+    pill.textContent = pillText;
+  }
+
+  async function pollAnalyticsPreview() {
+    if (state.authPending || state.inFlight.preview) return;
+    state.inFlight.preview = true;
+    const gen = state.previewGen;
+    const ctrl = new AbortController();
+    const tid = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+    const headers = {};
+    const sentTok = localStorage.getItem(TOKEN_KEY) || null;
+    if (sentTok) headers["Authorization"] = "Bearer " + sentTok;
+    try {
+      const resp = await fetch("/api/analytics/preview", { headers: headers, signal: ctrl.signal });
+      if (resp.status === 401) {
+        if ((localStorage.getItem(TOKEN_KEY) || null) === sentTok) {
+          localStorage.removeItem(TOKEN_KEY);
+          showTokenModal();
+        }
+        return;
+      }
+      if (gen !== state.previewGen) return;
+      if (resp.status === 404) {
+        showPreviewMessage("미리보기 없음/오래됨", "없음");
+        return;
+      }
+      if (!resp.ok) {
+        showPreviewMessage("미리보기 없음/오래됨", "오류");
+        return;
+      }
+      const ageRaw = resp.headers.get("X-Preview-Age-Sec");
+      const ageVal = ageRaw !== null ? Number(ageRaw) : null;
+      const blob = await resp.blob();
+      if (gen !== state.previewGen) return;
+      const pill = document.getElementById("previewAgePill");
+      if (ageVal !== null && !Number.isNaN(ageVal) && ageVal > state.previewStaleSec) {
+        showPreviewMessage("미리보기 없음/오래됨 (" + ageVal.toFixed(1) + "s 전)", "오래됨");
+        return;
+      }
+      const nextUrl = URL.createObjectURL(blob);
+      const oldUrl = state.previewBlobUrl;
+      state.previewBlobUrl = nextUrl;
+      const img = document.getElementById("previewImg");
+      const msgEl = document.getElementById("previewMsg");
+      img.src = nextUrl;
+      img.classList.add("show");
+      msgEl.style.display = "none";
+      if (oldUrl) URL.revokeObjectURL(oldUrl);
+      pill.className = "pill st-green";
+      pill.textContent = ageVal !== null ? (ageVal.toFixed(1) + "s 전") : "정상";
+    } catch (_) {
+    } finally {
+      clearTimeout(tid);
+      state.inFlight.preview = false;
+    }
+  }
+
+  function syncLineSelector() {
+    const sel = document.getElementById("lineSelect");
+    const ids = new Set();
+    for (const l of (state.analyticsCfg.lines || [])) {
+      if (l && l.id) ids.add(l.id);
+    }
+    for (const s of (state.lineSeriesData || [])) {
+      if (s && s.line_id) ids.add(s.line_id);
+    }
+    const list = Array.from(ids).sort();
+    if (list.length <= 1) {
+      sel.style.display = "none";
+      state.selectedLineId = list[0] || "";
+      return;
+    }
+    sel.style.display = "inline-block";
+    const prev = state.selectedLineId;
+    clearChildren(sel);
+    for (const lid of list) {
+      const opt = el("option", "", state.lineNameMap[lid] || lid);
+      opt.value = lid;
+      sel.appendChild(opt);
+    }
+    state.selectedLineId = list.includes(prev) ? prev : list[0];
+    sel.value = state.selectedLineId;
+  }
+
+  function buildLast24HourBuckets() {
+    const now = new Date();
+    const out = [];
+    for (let i = 23; i >= 0; i--) {
+      const d = new Date(now.getTime() - i * 3600 * 1000);
+      const pad = (n) => String(n).padStart(2, "0");
+      const key = d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + "T" + pad(d.getHours());
+      out.push({ key: key, hour: pad(d.getHours()), inCnt: 0, outCnt: 0 });
+    }
+    return out;
+  }
+
+  function renderLineCanvas() {
+    const canvas = document.getElementById("lineChartCanvas");
+    const ctx = canvas.getContext("2d");
+    const W = canvas.width;
+    const H = canvas.height;
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(0, 0, W, H);
+
+    const buckets = buildLast24HourBuckets();
+    const byKey = {};
+    for (const b of buckets) byKey[b.key] = b;
+    for (const row of (state.lineSeriesData || [])) {
+      if (state.selectedLineId && row.line_id !== state.selectedLineId) continue;
+      const target = byKey[row.bucket];
+      if (target) {
+        target.inCnt += Number(row.in || 0);
+        target.outCnt += Number(row.out || 0);
+      }
+    }
+
+    let maxV = 0;
+    for (const b of buckets) {
+      if (b.inCnt > maxV) maxV = b.inCnt;
+      if (b.outCnt > maxV) maxV = b.outCnt;
+    }
+
+    const padL = 28, padR = 10, padT = 18, padB = 24;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const stepW = plotW / buckets.length;
+
+    // Legend
+    ctx.font = "11px sans-serif";
+    ctx.fillStyle = "#38bdf8";
+    ctx.fillRect(padL, 4, 10, 8);
+    ctx.fillStyle = "#cbd5e1";
+    ctx.fillText("들어감(in)", padL + 14, 12);
+    ctx.fillStyle = "#f59e0b";
+    ctx.fillRect(padL + 78, 4, 10, 8);
+    ctx.fillStyle = "#cbd5e1";
+    ctx.fillText("나감(out)", padL + 92, 12);
+
+    // Baseline
+    ctx.strokeStyle = "#334155";
+    ctx.beginPath();
+    ctx.moveTo(padL, padT + plotH);
+    ctx.lineTo(W - padR, padT + plotH);
+    ctx.stroke();
+
+    // Y ticks
+    const scaleMax = maxV > 0 ? maxV : 1;
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "10px sans-serif";
+    ctx.fillText(String(maxV), 4, padT + 8);
+    ctx.fillText("0", 12, padT + plotH);
+
+    state.lineChartBars = [];
+    for (let i = 0; i < buckets.length; i++) {
+      const b = buckets[i];
+      const x0 = padL + i * stepW;
+      const bw = Math.max(2, (stepW - 4) / 2);
+      if (b.inCnt > 0) {
+        const bh = (b.inCnt / scaleMax) * (plotH - 4);
+        ctx.fillStyle = "#38bdf8";
+        ctx.fillRect(x0 + 1, padT + plotH - bh, bw, bh);
+      }
+      if (b.outCnt > 0) {
+        const bh = (b.outCnt / scaleMax) * (plotH - 4);
+        ctx.fillStyle = "#f59e0b";
+        ctx.fillRect(x0 + 2 + bw, padT + plotH - bh, bw, bh);
+      }
+      if (i % 3 === 0) {
+        ctx.fillStyle = "#94a3b8";
+        ctx.fillText(b.hour + "시", x0, H - 7);
+      }
+      state.lineChartBars.push({ x0: x0, x1: x0 + stepW, hour: b.hour, inCnt: b.inCnt, outCnt: b.outCnt });
+    }
+  }
+
+  async function pollLineTrend() {
+    if (state.authPending || state.inFlight.lineTrend) return;
+    state.inFlight.lineTrend = true;
+    const gen = state.lineGen;
+    try {
+      const data = await apiFetch("/api/analytics/lines?bucket=hour", false);
+      if (gen !== state.lineGen) return;
+      state.lineSeriesData = data.series || [];
+      syncLineSelector();
+      renderLineCanvas();
+    } catch (_) {
+    } finally {
+      state.inFlight.lineTrend = false;
+    }
+  }
+
   function startPollers() {
     stopPollers();
     state.timers.status = setInterval(() => { if (!document.hidden) pollStatus(); }, 5000);
@@ -992,6 +1448,9 @@
     state.timers.sensors = setInterval(() => { if (!document.hidden) pollSensors(); }, 5000);
     state.timers.chart = setInterval(() => { if (!document.hidden) pollChart(); }, 30000);
     state.timers.stats = setInterval(() => { if (!document.hidden) { pollStats(); loadEventTypes(); } }, 60000);
+    state.timers.analyticsLive = setInterval(() => { if (!document.hidden) pollAnalyticsLive(); }, 5000);
+    state.timers.preview = setInterval(() => { if (!document.hidden) pollAnalyticsPreview(); }, 5000);
+    state.timers.lineTrend = setInterval(() => { if (!document.hidden) pollLineTrend(); }, 30000);
   }
 
   function stopPollers() {
@@ -1002,12 +1461,19 @@
   }
 
   function refreshAll() {
+    state.analyticsGen += 1;
+    state.previewGen += 1;
+    state.lineGen += 1;
     pollStatus();
     pollEvents(false);
     pollSensors();
     pollChart();
     pollStats();
     loadEventTypes();
+    loadAnalyticsConfig();
+    pollAnalyticsLive();
+    pollAnalyticsPreview();
+    pollLineTrend();
   }
 
   document.addEventListener("visibilitychange", () => {
@@ -1019,6 +1485,20 @@
     }
   });
 
+  document.getElementById("lineSelect").addEventListener("change", (e) => {
+    state.selectedLineId = e.target.value;
+    renderLineCanvas();
+  });
+  document.getElementById("lineChartCanvas").addEventListener("mousemove", (e) => {
+    const canvas = e.target;
+    const rect = canvas.getBoundingClientRect();
+    const x = (e.clientX - rect.left) * (canvas.width / Math.max(1, rect.width));
+    const hit = state.lineChartBars.find((b) => x >= b.x0 && x < b.x1);
+    const info = document.getElementById("lineHoverInfo");
+    if (hit) {
+      info.textContent = hit.hour + "시 in " + hit.inCnt + " / out " + hit.outCnt;
+    }
+  });
   document.getElementById("typeFilter").addEventListener("change", onFilterChange);
   document.getElementById("sourceFilter").addEventListener("change", onFilterChange);
   document.getElementById("loadMoreBtn").addEventListener("click", loadMoreEvents);

@@ -129,3 +129,22 @@
 | `replay.db` 격리 & 메타 | 통과 (`replay_db_count=2`) | `camera_id="replay"`, `details.replay=True` |
 | `replay_check.py` | 통과 (`OVERALL: PASS`) | `lines.door.in/out=0`, `zones.entrance.enter/dwell=0` |
 | 운영 DB 비침해 확인 | 통과 (**3342 → 3342**, 변동 0건) | 시험 후 임시 클립·`/tmp/replay1` 삭제 및 서비스 복구 완료 |
+
+## Day 4: 분석 API·대시보드 반영
+
+### 구현 요약
+- **설정·CLI**: `backend/settings.py`(`events_mode`, `analytics_zones`, `analytics_lines`), `backend/main.py` `--config PATH` 옵션 추가(시작 시 `validate_config` 유지).
+- **읽기 전용 쿼리·API**: `backend/queries.py`(`zone_stats`, `list_events` `zone_id`/`line_id`/`track_id` 필터, `daily_stats` `zone_enter`/`zone_dwell`/`zone_exit`/`line_cross`/`line_in`/`line_out`, `details_json` 없는 옛 DB 호환), `backend/app.py`(`GET /api/analytics/live`, `/api/analytics/config`, `/api/analytics/lines`, `/api/analytics/zones`).
+- **대시보드 (`backend/static/index.html`)**: 실시간 분석 카드(5초 폴링), 구역·라인 미리보기 카드(토큰 헤더 `fetch` → `blob` → `URL.createObjectURL`, 5초 폴링, 오래됨/404 안내), 라인 통과 추이 `<canvas>` 막대 차트(3시간 눈금, 호버 텍스트, 다중 라인 `<select>`), 이벤트 한글 유형/방향(`들어감`/`나감`)/상세 모달(`트랙 ID`, 구역·라인, 방향, 체류 시간), 세대 번호 기반 폴링 경쟁 방지. `innerHTML` 미사용·외부 라이브러리/CDN 없음 유지.
+
+### 단위 테스트 (`tests/test_week7_backend.py`)
+- 전체 테스트: **220건 실행, 219건 통과, 1건 skip** (`test_10_playwright_dashboard_analytics`: Orange Pi에 `playwright` 미설치로 skip).
+- 읽기 전용 DB 해시 불변, `details_json` 없는 옛 DB 200 빈 결과, 백엔드 import 격리(`cv2`/`paho`/`ultralytics`/`ai_engine`/`iot_gateway` 미로드) 모두 통과.
+
+### 실기기 짧은 확인 (2026-12-21 KST)
+| 항목 | 결과 | 비고 |
+| --- | --- | --- |
+| 운영 백엔드 (`:8000`) 재시작 & 분석 API 4종 | 통과 | `live`: `13.9 fps`, `57.9 ms`, `preview_ms: 3.34`, `door in 9 / out 4`; `stats`: `zone_enter: 79`, `zone_dwell: 7`, `line_cross: 14` (`in 10 / out 4`) |
+| 운영 대시보드 5초 폴링·미리보기 갱신 | 통과 | `#analyticsLiveBody` `14.4 → 14.0 fps` 갱신, `#previewImg` blob URL 6초 후 교체 및 `1.7s 전 → 0.6s 전` 확인 |
+| `--config` 임시 재생 DB 백엔드 (`:8010`) | 통과 | 운영 백엔드 유지한 채 별도 포트로 구동, 통과 추이 `<canvas>` 호버(`15시 in 1 / out 1`), `line_cross` 필터(9건→6건), 상세 모달(`#18`, `출입문 (door)`, `나감`) 확인 |
+| 화면 캡처 저장 | 완료 | `docs/images/week7_dashboard_overview.png`, `docs/images/week7_dashboard_line_filter.png`, `docs/images/week7_dashboard_event_modal.png` (얼굴 없는 재생 DB 화면) |

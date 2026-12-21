@@ -173,3 +173,13 @@ python3 scripts/replay_check.py --summary /tmp/replay1/summary.json --expect cli
 ```
 
 정수는 정확 일치, `{min, max}`는 범위 판정이며 하나라도 불일치하면 종료 코드 `1`을 반환합니다. 설정을 바꿀 때마다 같은 영상으로 재생 후 재검증할 수 있습니다.
+
+## 대시보드에서 보는 법
+
+대시보드(`http://<Pi_IP>:8000`) 상단 분석 영역에서 실시간 상태와 누적 추이를 한눈에 확인할 수 있습니다.
+
+- **실시간 분석 카드**: 5초마다 `/api/analytics/live`를 조회해 `fps`, `infer_ms_avg`, 현재 `person`/`car` 수, 구역별 인원, 시작 이후 라인 `들어감`/`나감` 누적치를 표시합니다. `stale`이면 회색("분석 상태 오래됨"), 파일이 없으면 "분석 정보 없음(filter 모드이거나 AI 엔진 중지)"을 안내합니다.
+- **구역·라인 미리보기 카드**: 5초마다 Bearer 토큰 헤더와 함께 `/api/analytics/preview`를 받아 `blob` object URL로 표시합니다(이전 URL은 `revokeObjectURL`로 해제). `X-Preview-Age-Sec`가 `status_stale_sec`을 넘거나 404면 "미리보기 없음/오래됨"을 표시하며, 하단에 `/api/analytics/config`의 구역·라인 목록이 함께 표시됩니다.
+- **라인 통과 추이 카드**: 최근 24시간 `/api/analytics/lines?bucket=hour` 데이터를 `<canvas>` 막대 차트(3시간 눈금, 0은 빈 칸)로 그립니다. 막대에 마우스를 올리면 캔버스 하단에 `"14시 in 5 / out 3"` 형식으로 수치가 표시되며, 라인이 여러 개면 드롭다운으로 전환할 수 있습니다.
+- **이벤트 목록 & 상세 모달**: 유형 필터에 `구역 진입`/`구역 체류`/`구역 이탈`/`라인 통과` 한글 이름이 표시되고, 목록 행에는 구역·라인 이름과 방향(`들어감`/`나감`)이 함께 나옵니다. 행을 클릭하면 상세 모달에서 `트랙 ID`, 구역/라인 이름, 통과 방향, 체류 시간(초)을 확인할 수 있습니다.
+- **재생 시험 DB 보기**: 운영 백엔드를 건드리지 않고 임시 설정 파일(`storage.db_path`, `backend.port`만 변경)로 `python3 backend/main.py --config /tmp/replay_be_cfg.yaml`을 실행하면 재생 결과를 대시보드로 확인할 수 있습니다.

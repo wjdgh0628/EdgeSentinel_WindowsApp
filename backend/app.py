@@ -23,9 +23,12 @@ from backend.queries import (
     list_events,
     list_sensor_readings,
     get_sensor_alert_states,
+    line_counts,
+    line_counts_by_bucket,
     list_sensors_latest,
     resolve_snapshot,
     sensor_summary,
+    zone_stats,
 )
 from backend.settings import BackendSettings
 from backend.timeutil import (
@@ -166,6 +169,9 @@ def create_app(
         event_type: Optional[str] = Query(None, max_length=64),
         class_name: Optional[str] = Query(None, max_length=64),
         source: Optional[Literal["camera", "sensor"]] = Query(None),
+        zone_id: Optional[str] = Query(None, max_length=32),
+        line_id: Optional[str] = Query(None, max_length=32),
+        track_id: Optional[int] = Query(None, ge=1),
         before: Optional[str] = Query(None),
         from_: Optional[str] = Query(None, alias="from"),
         to: Optional[str] = Query(None),
@@ -195,6 +201,9 @@ def create_app(
                     before=before,
                     from_ts=from_ts,
                     to_ts=to_ts,
+                    zone_id=zone_id,
+                    line_id=line_id,
+                    track_id=track_id,
                 )
         except InvalidCursorError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -346,6 +355,117 @@ def create_app(
             stats = daily_stats(conn, from_ts, to_ts, uplink_min_captured_at=min_cap)
         return {"date": date_label, "from": from_ts, "to": to_ts, **stats}
 
+
+    @app.get("/api/analytics/live")
+    def api_analytics_live() -> Dict[str, Any]:
+        data = read_json_file(settings.shm_dir / "analytics.json")
+        if not isinstance(data, dict):
+            return {"available": False}
+        now_dt = clock()
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=KST)
+        now_utc = now_dt.astimezone(timezone.utc)
+        ts_dt = parse_iso_dt(data.get("updated_at"))
+        if ts_dt is not None:
+            age_sec: Optional[float] = round(max(0.0, (now_utc - ts_dt.astimezone(timezone.utc)).total_seconds()), 1)
+            stale = age_sec > settings.status_stale_sec
+        else:
+            age_sec = None
+            stale = True
+        out = dict(data)
+        out["available"] = True
+        out["stale"] = stale
+        out["age_sec"] = age_sec
+        return out
+
+    @app.get("/api/analytics/config")
+    def api_analytics_config() -> Dict[str, Any]:
+        return {
+            "mode": settings.events_mode,
+            "zones": settings.analytics_zones,
+            "lines": settings.analytics_lines,
+        }
+
+    @app.get("/api/analytics/lines")
+    def api_analytics_lines(
+        from_: Optional[str] = Query(None, alias="from"),
+        to: Optional[str] = Query(None),
+        bucket: str = Query("hour"),
+        line_id: Optional[str] = Query(None, max_length=32),
+    ) -> Dict[str, Any]:
+        if bucket not in ("hour", "day"):
+            raise HTTPException(status_code=400, detail=f"Invalid bucket: {bucket!r} (allowed: 'hour', 'day')")
+        max_span = timedelta(days=7) if bucket == "hour" else timedelta(days=31)
+        try:
+            from_ts, to_ts = parse_range(
+                from_,
+                to,
+                default_span=timedelta(hours=24),
+                max_span=max_span,
+                now_dt=clock(),
+            )
+            with connect_ro(settings.db_path, timeout=settings.busy_timeout_sec) as conn:
+                raw_totals = line_counts(conn, from_ts, to_ts, line_id=line_id)
+                raw_series = line_counts_by_bucket(conn, from_ts, to_ts, bucket=bucket, line_id=line_id)
+        except (InvalidRangeError, InvalidParameterError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        known_ids = {str(x.get("id")) for x in settings.analytics_lines if isinstance(x, dict) and x.get("id")}
+        totals = [
+            {**item, "known": (item.get("line_id") in known_ids)}
+            for item in raw_totals
+        ]
+        grouped: Dict[Any, Dict[str, Any]] = {}
+        for row in raw_series:
+            key = (row["bucket"], row["line_id"])
+            entry = grouped.get(key)
+            if entry is None:
+                entry = {
+                    "bucket": row["bucket"],
+                    "line_id": row["line_id"],
+                    "in": 0,
+                    "out": 0,
+                    "known": (row["line_id"] in known_ids),
+                }
+                grouped[key] = entry
+            if row.get("direction") == "in":
+                entry["in"] += int(row["count"])
+            elif row.get("direction") == "out":
+                entry["out"] += int(row["count"])
+        series = [grouped[k] for k in sorted(grouped.keys())]
+        return {
+            "from": from_ts,
+            "to": to_ts,
+            "bucket": bucket,
+            "totals": totals,
+            "series": series,
+        }
+
+    @app.get("/api/analytics/zones")
+    def api_analytics_zones(
+        from_: Optional[str] = Query(None, alias="from"),
+        to: Optional[str] = Query(None),
+        zone_id: Optional[str] = Query(None, max_length=32),
+    ) -> Dict[str, Any]:
+        try:
+            from_ts, to_ts = parse_range(
+                from_,
+                to,
+                default_span=timedelta(hours=24),
+                max_span=timedelta(days=31),
+                now_dt=clock(),
+            )
+            with connect_ro(settings.db_path, timeout=settings.busy_timeout_sec) as conn:
+                raw_items = zone_stats(conn, from_ts, to_ts, zone_id=zone_id)
+        except (InvalidRangeError, InvalidParameterError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        known_ids = {str(x.get("id")) for x in settings.analytics_zones if isinstance(x, dict) and x.get("id")}
+        items = [
+            {**item, "known": (item.get("zone_id") in known_ids)}
+            for item in raw_items
+        ]
+        return {"from": from_ts, "to": to_ts, "items": items}
 
     @app.get("/api/analytics/preview")
     def api_analytics_preview() -> Response:

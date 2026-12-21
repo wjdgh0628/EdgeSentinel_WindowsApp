@@ -30,9 +30,13 @@ EVENT_COLUMNS_BASE = (
 EVENT_COLUMNS = EVENT_COLUMNS_BASE + ", details_json"
 
 
-def _event_columns_for(conn: sqlite3.Connection) -> str:
+def _has_details_json(conn: sqlite3.Connection) -> bool:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(events)").fetchall()}
-    return EVENT_COLUMNS if "details_json" in cols else EVENT_COLUMNS_BASE
+    return "details_json" in cols
+
+
+def _event_columns_for(conn: sqlite3.Connection) -> str:
+    return EVENT_COLUMNS if _has_details_json(conn) else EVENT_COLUMNS_BASE
 
 
 def validate_sensor_id(sensor_id: str) -> str:
@@ -97,9 +101,21 @@ def list_events(
     before: Optional[str] = None,
     from_ts: Optional[str] = None,
     to_ts: Optional[str] = None,
+    zone_id: Optional[str] = None,
+    line_id: Optional[str] = None,
+    track_id: Optional[int] = None,
 ) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     clauses: List[str] = []
     params: List[Any] = []
+
+    if before is not None:
+        cap_ts, ev_id = parse_before_cursor(before)
+        clauses.append("(captured_at < ? OR (captured_at = ? AND event_id < ?))")
+        params.extend([cap_ts, cap_ts, ev_id])
+
+    has_details = _has_details_json(conn)
+    if (zone_id is not None or line_id is not None or track_id is not None) and not has_details:
+        return [], None
 
     if event_type is not None:
         clauses.append("event_type = ?")
@@ -116,10 +132,15 @@ def list_events(
     if to_ts is not None:
         clauses.append("captured_at < ?")
         params.append(to_ts)
-    if before is not None:
-        cap_ts, ev_id = parse_before_cursor(before)
-        clauses.append("(captured_at < ? OR (captured_at = ? AND event_id < ?))")
-        params.extend([cap_ts, cap_ts, ev_id])
+    if zone_id is not None:
+        clauses.append("json_extract(details_json, '$.zone_id') = ?")
+        params.append(zone_id)
+    if line_id is not None:
+        clauses.append("json_extract(details_json, '$.line_id') = ?")
+        params.append(line_id)
+    if track_id is not None:
+        clauses.append("json_extract(details_json, '$.track_id') = ?")
+        params.append(int(track_id))
 
     where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
     cols = _event_columns_for(conn)
@@ -347,15 +368,38 @@ def daily_stats(
         (from_ts, to_ts),
     ).fetchone()[0]
 
+    by_type = {r["event_type"]: int(r["cnt"]) for r in by_type_rows}
+    line_in_cnt = 0
+    line_out_cnt = 0
+    if _has_details_json(conn):
+        dir_rows = conn.execute(
+            "SELECT json_extract(details_json, '$.direction') AS d, COUNT(*) AS cnt "
+            "FROM events "
+            "WHERE event_type = 'line_cross' AND captured_at >= ? AND captured_at < ? "
+            "GROUP BY 1",
+            (from_ts, to_ts),
+        ).fetchall()
+        for dr in dir_rows:
+            if dr["d"] == "in":
+                line_in_cnt = int(dr["cnt"])
+            elif dr["d"] == "out":
+                line_out_cnt = int(dr["cnt"])
+
     return {
         "events_by_class": {r["class_name"]: int(r["cnt"]) for r in by_class_rows},
-        "events_by_type": {r["event_type"]: int(r["cnt"]) for r in by_type_rows},
+        "events_by_type": by_type,
         "sensor_alerts": int(sensor_alerts),
         "sensor_alerts_cleared": int(sensor_alerts_cleared),
         "unpublished_count": int(unpublished_count),
         "uplink_backlog": int(uplink_backlog),
         "uplink_expired": int(uplink_expired),
         "readings_count": int(readings_count),
+        "zone_enter": int(by_type.get("zone_enter", 0)),
+        "zone_dwell": int(by_type.get("zone_dwell", 0)),
+        "zone_exit": int(by_type.get("zone_exit", 0)),
+        "line_cross": int(by_type.get("line_cross", 0)),
+        "line_in": line_in_cnt,
+        "line_out": line_out_cnt,
     }
 
 
@@ -426,6 +470,8 @@ def line_counts(
     to_ts: str,
     line_id: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
+    if not _has_details_json(conn):
+        return []
     sql = (
         "SELECT json_extract(details_json, '$.line_id') AS line_id, "
         "       json_extract(details_json, '$.direction') AS direction, "
@@ -464,6 +510,9 @@ def line_counts_by_bucket(
     else:
         raise InvalidParameterError(f"Unsupported line bucket: {bucket!r} (allowed: 'hour', 'day')")
 
+    if not _has_details_json(conn):
+        return []
+
     sql = (
         f"SELECT substr(captured_at, 1, {prefix_len}) AS bucket, "
         "       json_extract(details_json, '$.line_id') AS line_id, "
@@ -488,3 +537,51 @@ def line_counts_by_bucket(
         }
         for r in rows
     ]
+
+
+def zone_stats(
+    conn: sqlite3.Connection,
+    from_ts: str,
+    to_ts: str,
+    zone_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    if not _has_details_json(conn):
+        return []
+    sql = (
+        "SELECT json_extract(details_json, '$.zone_id') AS zone_id, "
+        "       SUM(CASE WHEN event_type = 'zone_enter' THEN 1 ELSE 0 END) AS enter_cnt, "
+        "       SUM(CASE WHEN event_type = 'zone_dwell' THEN 1 ELSE 0 END) AS dwell_cnt, "
+        "       SUM(CASE WHEN event_type = 'zone_exit' THEN 1 ELSE 0 END) AS exit_cnt, "
+        "       AVG(CASE WHEN event_type = 'zone_exit' "
+        "                THEN CAST(json_extract(details_json, '$.dwell_sec') AS REAL) END) AS avg_dwell, "
+        "       MAX(CASE WHEN event_type = 'zone_exit' "
+        "                THEN CAST(json_extract(details_json, '$.dwell_sec') AS REAL) END) AS max_dwell "
+        "FROM events "
+        "WHERE event_type IN ('zone_enter', 'zone_dwell', 'zone_exit') "
+        "  AND captured_at >= ? AND captured_at < ?"
+    )
+    params: List[Any] = [from_ts, to_ts]
+    if zone_id is not None:
+        sql += " AND json_extract(details_json, '$.zone_id') = ?"
+        params.append(zone_id)
+    sql += " GROUP BY 1 ORDER BY 1"
+    rows = conn.execute(sql, params).fetchall()
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        zid = r["zone_id"]
+        if zid is None:
+            continue
+        exit_cnt = int(r["exit_cnt"] or 0)
+        avg_d = round(float(r["avg_dwell"]), 2) if (exit_cnt > 0 and r["avg_dwell"] is not None) else None
+        max_d = round(float(r["max_dwell"]), 2) if (exit_cnt > 0 and r["max_dwell"] is not None) else None
+        out.append(
+            {
+                "zone_id": zid,
+                "enter": int(r["enter_cnt"] or 0),
+                "dwell": int(r["dwell_cnt"] or 0),
+                "exit": exit_cnt,
+                "avg_dwell_sec": avg_d,
+                "max_dwell_sec": max_d,
+            }
+        )
+    return out

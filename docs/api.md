@@ -85,3 +85,71 @@ curl -s -H 'Authorization: Bearer <YOUR_16+_CHAR_TOKEN>' http://<ORANGEPI_IP>:80
 | 센서별 기간 측정값 조회 | `SEARCH sensor_readings USING INDEX idx_sensor_time (sensor_id=? AND measured_at>? AND measured_at<?)` |
 | 날짜별 이벤트 통계 | `SEARCH events USING INDEX idx_events_captured (captured_at>? AND captured_at<?)` |
 | 날짜별 센서 리딩 건수 | `SEARCH sensor_readings USING COVERING INDEX idx_sensor_measured (measured_at>? AND measured_at<?)` |
+
+## 7주차 분석 API (추적·구역·라인)
+
+모든 분석 엔드포인트는 기존 읽기 전용 원칙(`connect_ro`)과 LAN 모드 Bearer 인증을 그대로 따릅니다.
+
+### `GET /api/analytics/live`
+`/dev/shm/edgesentinel/analytics.json`을 읽어 실시간 추적·구역·라인 상태를 반환합니다. 파일이 없거나 파싱 불가한 경우 `{"available": false}`(HTTP 200)를 반환합니다.
+
+```json
+{
+  "available": true,
+  "updated_at": "2026-12-21T17:57:24.268+09:00",
+  "instance_id": "4b2006d7fbde",
+  "mode": "track",
+  "fps": 13.9,
+  "infer_ms_avg": 57.9,
+  "analytics_ms_avg": 0.37,
+  "preview_ms": 3.34,
+  "tracks": {"person": 2, "car": 0},
+  "zones": {"entrance": {"name": "출입구", "occupancy": 0}},
+  "lines": {"door": {"name": "출입문", "in": 9, "out": 4}},
+  "since": "2026-12-21T17:07:47.319+09:00",
+  "stale": false,
+  "age_sec": 0.4
+}
+```
+
+### `GET /api/analytics/config`
+현재 백엔드 설정에 로드된 `events.mode`, `analytics.zones`, `analytics.lines`(정규화 좌표 0~1)를 반환합니다.
+
+```json
+{
+  "mode": "track",
+  "zones": [{"id": "entrance", "name": "출입구", "polygon": [[0.25,0.35],[0.65,0.35],[0.65,0.78],[0.25,0.78]], "classes": ["person"], "dwell_sec": 20}],
+  "lines": [{"id": "door", "name": "출입문", "points": [[0.5,0.3],[0.5,0.95]], "in_point": [0.75,0.6], "classes": ["person","bicycle"]}]
+}
+```
+
+### `GET /api/analytics/lines`
+- 쿼리: `from`, `to`(기본 최근 24시간, 최대 31일), `bucket=hour|day`(`hour`는 최대 7일, 초과·오류 시 400), `line_id`(선택, 최대 32자).
+- 설정에서 삭제된 라인 ID가 DB에 남아 있는 경우 그대로 반환하되 `"known": false`로 표시합니다.
+- `details_json` 컬럼이 없는 옛 DB에서는 빈 `totals`/`series`를 200으로 반환합니다.
+
+```json
+{
+  "from": "2026-12-20T17:57:24.713+09:00",
+  "to": "2026-12-21T17:57:24.713+09:00",
+  "bucket": "hour",
+  "totals": [{"line_id": "door", "direction": "in", "class_name": "person", "count": 10, "known": true}],
+  "series": [{"bucket": "2026-12-21T17", "line_id": "door", "in": 9, "out": 4, "known": true}]
+}
+```
+
+### `GET /api/analytics/zones`
+- 쿼리: `from`, `to`(기본 최근 24시간, 최대 31일), `zone_id`(선택, 최대 32자).
+- 구역별 `enter`/`dwell`/`exit` 건수와 `zone_exit` 이벤트 기준 `avg_dwell_sec`/`max_dwell_sec`(exit 없으면 `null`)을 반환합니다.
+
+```json
+{
+  "from": "2026-12-20T17:57:24.745+09:00",
+  "to": "2026-12-21T17:57:24.745+09:00",
+  "items": [{"zone_id": "entrance", "enter": 79, "dwell": 7, "exit": 0, "avg_dwell_sec": null, "max_dwell_sec": null, "known": true}]
+}
+```
+
+### `/api/events` 추가 필터 & `/api/stats` 추가 필드
+- `GET /api/events`: `zone_id`(문자열, 최대 32자), `line_id`(문자열, 최대 32자), `track_id`(양의 정수) 쿼리 파라미터 추가. `json_extract(details_json, ...)` 조건으로 필터링하며 기존 커서 페이지네이션(`before`)과 동일하게 동작합니다.
+- `GET /api/stats`: `zone_enter`, `zone_dwell`, `zone_exit`, `line_cross`, `line_in`, `line_out` 필드 추가.
