@@ -143,6 +143,8 @@ class SensorIngestor:
         self.rejected: Dict[str, int] = {}
         self.ts_replaced: int = 0
         self.saved_readings: int = 0
+        self.duplicate: int = 0
+        self.db_failed: int = 0
         self.alerts_created: int = 0
 
         self._sensors: Dict[str, Dict[str, Any]] = {}
@@ -156,9 +158,20 @@ class SensorIngestor:
             self._reject_log_ts[key] = now_mono
             logger.warning("Rejected sensor payload on %s (reason=%s, total=%d)", topic, reason, self.rejected[reason])
 
-    def handle_message(self, topic: str, payload: str) -> Dict[str, Any]:
+    def handle_message(
+        self,
+        topic: str,
+        payload: str,
+        received_at: Optional[str] = None,
+    ) -> Dict[str, Any]:
         now_mono = self._clock()
-        now_dt = self._wall_clock()
+        if received_at:
+            try:
+                now_dt = datetime.fromisoformat(received_at)
+            except ValueError:
+                now_dt = self._wall_clock()
+        else:
+            now_dt = self._wall_clock()
         if now_dt.tzinfo is None:
             now_dt = now_dt.replace(tzinfo=KST)
         now_kst = now_dt.astimezone(KST)
@@ -169,16 +182,22 @@ class SensorIngestor:
             self._log_reject(topic, reason, now_mono)
             return {"accepted": False, "reason": reason, "alerts": []}
 
-        if reading["ts_replaced"]:
-            self.ts_replaced += 1
-
-        self.repo.save_reading(
+        save_result = self.repo.save_reading(
             reading["sensor_id"],
             reading["type"],
             reading["value"],
             reading["unit"],
             reading["measured_at"],
         )
+        if save_result == "error":
+            self.db_failed += 1
+            return {"accepted": False, "reason": "database_error", "alerts": []}
+        if save_result == "duplicate":
+            self.duplicate += 1
+            return {"accepted": False, "reason": "duplicate", "alerts": []}
+
+        if reading["ts_replaced"]:
+            self.ts_replaced += 1
         self.saved_readings += 1
 
         sid = reading["sensor_id"]

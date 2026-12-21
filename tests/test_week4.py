@@ -613,5 +613,99 @@ class TestWeek4Sensors(unittest.TestCase):
             fake_paho.subscribe.assert_called_once_with("edgesentinel/sensor/+/data", qos=1)
 
 
+    def test_save_reading_db_failure_then_recovery(self):
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import patch
+        from iot_gateway.sensors import SensorIngestor
+
+        kst = timezone(timedelta(hours=9))
+        fixed_dt = datetime(2026, 12, 21, 10, 0, 0, tzinfo=kst)
+        ing = SensorIngestor(self.repo, self.cfg, clock=lambda: 10.0, wall_clock=lambda: fixed_dt)
+        payload = json.dumps({
+            "schema_version": 1, "sensor_id": "env-01", "type": "temperature",
+            "value": 45.0, "unit": "C", "ts": "2026-12-21T10:00:00+09:00",
+        })
+
+        with patch.object(self.repo, "_connect", side_effect=sqlite3.OperationalError("database is locked")):
+            r_err = ing.handle_message("edgesentinel/sensor/env-01/data", payload)
+        self.assertFalse(r_err["accepted"])
+        self.assertEqual(r_err["reason"], "database_error")
+        self.assertEqual(r_err["alerts"], [])
+        self.assertEqual(ing.db_failed, 1)
+        self.assertEqual(ing.saved_readings, 0)
+        self.assertEqual(ing.alerts_created, 0)
+        self.assertEqual(ing.snapshot_status()["sensors"], {})
+
+        # DB recovers -> same message succeeds and updates _sensors + alert
+        r_ok = ing.handle_message("edgesentinel/sensor/env-01/data", payload)
+        self.assertTrue(r_ok["accepted"])
+        self.assertEqual(len(r_ok["alerts"]), 1)
+        self.assertEqual(ing.saved_readings, 1)
+        self.assertIn("env-01", ing.snapshot_status()["sensors"])
+
+    def test_inbox_persists_and_retries_after_db_error(self):
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import patch
+        from iot_gateway.main import SensorInboxProcessor
+        from iot_gateway.sensors import SensorIngestor
+
+        kst = timezone(timedelta(hours=9))
+        fixed_dt = datetime(2026, 12, 21, 10, 0, 0, tzinfo=kst)
+        ing = SensorIngestor(self.repo, self.cfg, clock=lambda: 10.0, wall_clock=lambda: fixed_dt)
+        proc = SensorInboxProcessor(self.repo, ing, wall_clock=lambda: fixed_dt)
+
+        payload = json.dumps({
+            "schema_version": 1, "sensor_id": "env-01", "type": "temperature",
+            "value": 24.5, "unit": "C", "ts": "2026-12-21T10:00:00+09:00",
+        })
+        proc.on_message("edgesentinel/sensor/env-01/data", payload)
+        self.assertEqual(self.repo.inbox_count(), 1)
+        self.assertEqual(proc.received, 1)
+
+        # Simulate DB error during save_reading -> inbox row must remain
+        with patch.object(self.repo, "save_reading", return_value="error"):
+            proc.drain()
+        self.assertEqual(self.repo.inbox_count(), 1)
+        self.assertEqual(ing.db_failed, 1)
+
+        # DB recovers -> drain processes and deletes inbox row
+        proc.drain()
+        self.assertEqual(self.repo.inbox_count(), 0)
+        self.assertEqual(len(self.repo.readings("env-01")), 1)
+
+    def test_inbox_put_failure_and_full_fallback_queue_drops_safely(self):
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import patch
+        from iot_gateway.main import SensorInboxProcessor
+        from iot_gateway.sensors import SensorIngestor
+
+        kst = timezone(timedelta(hours=9))
+        fixed_dt = datetime(2026, 12, 21, 10, 0, 0, tzinfo=kst)
+        ing = SensorIngestor(self.repo, self.cfg, clock=lambda: 10.0, wall_clock=lambda: fixed_dt)
+        proc = SensorInboxProcessor(self.repo, ing, fallback_maxsize=2, clock=lambda: 10.0, wall_clock=lambda: fixed_dt)
+
+        payload = json.dumps({
+            "schema_version": 1, "sensor_id": "env-01", "type": "temperature",
+            "value": 22.0, "unit": "C", "ts": "2026-12-21T10:00:00+09:00",
+        })
+        with patch.object(self.repo, "inbox_put", return_value=False):
+            for _ in range(4):
+                proc.on_message("edgesentinel/sensor/env-01/data", payload)
+        self.assertEqual(proc.received, 4)
+        self.assertEqual(proc.queue_dropped, 2)
+        self.assertEqual(proc.fallback_queue.qsize(), 2)
+
+        # If DB is still failing on drain, first item goes back to retry_deque without loss
+        with patch.object(self.repo, "save_reading", return_value="error"):
+            proc.drain()
+        self.assertEqual(len(proc.retry_deque), 1)
+        self.assertEqual(proc.fallback_queue.qsize(), 1)
+
+        # When DB recovers, remaining 2 items drain cleanly
+        proc.drain()
+        self.assertEqual(len(proc.retry_deque), 0)
+        self.assertEqual(proc.fallback_queue.qsize(), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

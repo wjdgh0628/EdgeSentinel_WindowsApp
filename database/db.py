@@ -33,6 +33,12 @@ CREATE TABLE IF NOT EXISTS sensor_readings (
     received_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_sensor_time ON sensor_readings(sensor_id, measured_at);
+CREATE TABLE IF NOT EXISTS sensor_inbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    topic TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    received_at TEXT NOT NULL
+);
 """
 
 

@@ -181,18 +181,18 @@ class EventRepository:
         value: float,
         unit: str,
         measured_at: str,
-    ) -> bool:
+    ) -> str:
         try:
             with self._connect() as conn:
-                conn.execute(
-                    "INSERT INTO sensor_readings (sensor_id, type, value, unit, measured_at) "
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO sensor_readings (sensor_id, type, value, unit, measured_at) "
                     "VALUES (?, ?, ?, ?, ?)",
                     (sensor_id, sensor_type, float(value), unit, measured_at),
                 )
-            return True
+            return "inserted" if cur.rowcount > 0 else "duplicate"
         except sqlite3.Error as exc:
             logger.error("DB save_reading failed for %s: %s", sensor_id, exc)
-            return False
+            return "error"
 
     def latest_readings(self) -> List[Dict[str, Any]]:
         try:
@@ -248,3 +248,53 @@ class EventRepository:
         except sqlite3.Error as exc:
             logger.error("DB delete_readings_before failed: %s", exc)
             return 0
+
+    def inbox_put(self, topic: str, payload: str, received_at: str) -> bool:
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    "INSERT INTO sensor_inbox (topic, payload, received_at) VALUES (?, ?, ?)",
+                    (topic, payload, received_at),
+                )
+            return True
+        except sqlite3.Error as exc:
+            logger.error("DB inbox_put failed on %s: %s", topic, exc)
+            return False
+
+    def inbox_fetch(self, limit: int = 200) -> List[Dict[str, Any]]:
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT id, topic, payload, received_at FROM sensor_inbox "
+                    "ORDER BY id ASC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+            return [dict(r) for r in rows]
+        except sqlite3.Error as exc:
+            logger.error("DB inbox_fetch failed: %s", exc)
+            return []
+
+    def inbox_delete(self, ids: List[int]) -> bool:
+        if not ids:
+            return True
+        placeholders = ",".join("?" for _ in ids)
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    f"DELETE FROM sensor_inbox WHERE id IN ({placeholders})",
+                    tuple(int(i) for i in ids),
+                )
+            return True
+        except sqlite3.Error as exc:
+            logger.error("DB inbox_delete failed (%d ids): %s", len(ids), exc)
+            return False
+
+    def inbox_count(self) -> int:
+        try:
+            with self._connect() as conn:
+                row = conn.execute("SELECT COUNT(*) FROM sensor_inbox").fetchone()
+            return int(row[0]) if row else 0
+        except sqlite3.Error as exc:
+            logger.error("DB inbox_count failed: %s", exc)
+            return -1
+
