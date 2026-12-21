@@ -1,17 +1,37 @@
 """FastAPI application factory for the EdgeSentinel read-only backend."""
 
+import hmac
 import logging
+import os
 import sqlite3
-from datetime import datetime, timezone
-from typing import Any, Callable, Dict, Literal, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Dict, Literal, Mapping, Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 from backend.db import DatabaseUnavailable, connect_ro
-from backend.queries import InvalidCursorError, get_event, list_events, resolve_snapshot
+from backend.queries import (
+    InvalidCursorError,
+    InvalidParameterError,
+    daily_stats,
+    event_type_counts,
+    get_event,
+    list_events,
+    list_sensor_readings,
+    list_sensors_latest,
+    resolve_snapshot,
+    sensor_summary,
+)
 from backend.settings import BackendSettings
-from backend.timeutil import KST, now_kst_iso, parse_iso_dt
+from backend.timeutil import (
+    KST,
+    InvalidRangeError,
+    now_kst_iso,
+    parse_iso_dt,
+    parse_kst_date_range,
+    parse_range,
+)
 from system_monitor.system_status import (
     ServiceChecker,
     build_system_status,
@@ -20,15 +40,53 @@ from system_monitor.system_status import (
 )
 
 logger = logging.getLogger("edgesentinel.backend")
+LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+MIN_TOKEN_LEN = 16
+
+
+def is_local_host(host: str) -> bool:
+    return host.strip().lower() in LOCAL_HOSTS
+
+
+def resolve_auth_token(
+    settings: BackendSettings,
+    environ: Optional[Mapping[str, str]] = None,
+) -> Optional[str]:
+    """Return required Bearer token for non-local hosts, or None for localhost."""
+    if is_local_host(settings.host):
+        return None
+    env = os.environ if environ is None else environ
+    token = (env.get(settings.token_env) or "").strip()
+    if len(token) < MIN_TOKEN_LEN:
+        raise ValueError(
+            f"Non-local host '{settings.host}' requires {settings.token_env} "
+            f"with at least {MIN_TOKEN_LEN} characters"
+        )
+    return token
 
 
 def create_app(
     settings: BackendSettings,
     service_checker: Optional[ServiceChecker] = None,
     clock: Callable[[], datetime] = lambda: datetime.now(KST),
+    auth_token: Optional[str] = None,
 ) -> FastAPI:
     app = FastAPI(title="EdgeSentinel Read-Only API", docs_url=None, redoc_url=None)
     checker = service_checker if service_checker is not None else ServiceChecker(interval_sec=30.0)
+    effective_token = auth_token
+
+    @app.middleware("http")
+    async def _bearer_auth_middleware(request: Request, call_next):
+        if effective_token is not None and request.url.path.startswith("/api/"):
+            auth_header = request.headers.get("authorization") or ""
+            scheme, _, supplied = auth_header.partition(" ")
+            if scheme.lower() != "bearer" or not hmac.compare_digest(supplied, effective_token):
+                return JSONResponse(
+                    status_code=401,
+                    content={"error": "unauthorized"},
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+        return await call_next(request)
 
     @app.exception_handler(DatabaseUnavailable)
     async def _db_unavailable_handler(request: Request, exc: DatabaseUnavailable) -> JSONResponse:
@@ -95,7 +153,23 @@ def create_app(
         class_name: Optional[str] = Query(None, max_length=64),
         source: Optional[Literal["camera", "sensor"]] = Query(None),
         before: Optional[str] = Query(None),
+        from_: Optional[str] = Query(None, alias="from"),
+        to: Optional[str] = Query(None),
     ) -> Dict[str, Any]:
+        from_ts = None
+        to_ts = None
+        if from_ is not None or to is not None:
+            try:
+                from_ts, to_ts = parse_range(
+                    from_,
+                    to,
+                    default_span=timedelta(days=1),
+                    max_span=timedelta(days=31),
+                    now_dt=clock(),
+                )
+            except InvalidRangeError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
         try:
             with connect_ro(settings.db_path, timeout=settings.busy_timeout_sec) as conn:
                 items, next_before = list_events(
@@ -105,10 +179,32 @@ def create_app(
                     class_name=class_name,
                     source=source,
                     before=before,
+                    from_ts=from_ts,
+                    to_ts=to_ts,
                 )
         except InvalidCursorError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"items": items, "next_before": next_before}
+
+    @app.get("/api/events/types")
+    def api_event_types(
+        from_: Optional[str] = Query(None, alias="from"),
+        to: Optional[str] = Query(None),
+    ) -> Dict[str, Any]:
+        try:
+            from_ts, to_ts = parse_range(
+                from_,
+                to,
+                default_span=timedelta(hours=24),
+                max_span=timedelta(days=31),
+                now_dt=clock(),
+            )
+        except InvalidRangeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        with connect_ro(settings.db_path, timeout=settings.busy_timeout_sec) as conn:
+            items = event_type_counts(conn, from_ts, to_ts)
+        return {"from": from_ts, "to": to_ts, "items": items}
 
     @app.get("/api/events/{event_id}")
     def api_get_event(event_id: str) -> Dict[str, Any]:
@@ -130,5 +226,101 @@ def create_app(
         if snap is None:
             raise HTTPException(status_code=404, detail="snapshot_not_found")
         return FileResponse(path=str(snap), media_type="image/jpeg")
+
+    @app.get("/api/sensors")
+    def api_list_sensors() -> Dict[str, Any]:
+        with connect_ro(settings.db_path, timeout=settings.busy_timeout_sec) as conn:
+            latest = list_sensors_latest(conn)
+
+        now_dt = clock()
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=KST)
+        now_utc = now_dt.astimezone(timezone.utc)
+
+        shm_sensors: Optional[Dict[str, Any]] = None
+        shm_data = read_json_file(settings.shm_dir / "sensors.json")
+        if shm_data is not None:
+            ts_dt = parse_iso_dt(shm_data.get("timestamp"))
+            if ts_dt is not None:
+                age = (now_utc - ts_dt.astimezone(timezone.utc)).total_seconds()
+                if age <= settings.sensors_stale_sec and isinstance(shm_data.get("sensors"), dict):
+                    shm_sensors = shm_data["sensors"]
+
+        items = []
+        for row in latest:
+            sid = row["sensor_id"]
+            info = shm_sensors.get(sid) if shm_sensors is not None else None
+            if isinstance(info, dict):
+                row["stale"] = bool(info.get("stale"))
+                row["last_seen"] = info.get("last_seen")
+            else:
+                row["stale"] = None
+                row["last_seen"] = None
+            items.append(row)
+        return {"items": items}
+
+    @app.get("/api/sensors/{sensor_id}/readings")
+    def api_sensor_readings(
+        sensor_id: str,
+        from_: Optional[str] = Query(None, alias="from"),
+        to: Optional[str] = Query(None),
+        limit: int = Query(1000, ge=1, le=5000),
+    ) -> Dict[str, Any]:
+        try:
+            from_ts, to_ts = parse_range(
+                from_,
+                to,
+                default_span=timedelta(hours=1),
+                max_span=timedelta(days=7),
+                now_dt=clock(),
+            )
+            with connect_ro(settings.db_path, timeout=settings.busy_timeout_sec) as conn:
+                items, truncated = list_sensor_readings(conn, sensor_id, from_ts, to_ts, limit=limit)
+        except (InvalidRangeError, InvalidParameterError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "sensor_id": sensor_id,
+            "from": from_ts,
+            "to": to_ts,
+            "truncated": truncated,
+            "items": items,
+        }
+
+    @app.get("/api/sensors/{sensor_id}/summary")
+    def api_sensor_summary(
+        sensor_id: str,
+        from_: Optional[str] = Query(None, alias="from"),
+        to: Optional[str] = Query(None),
+        bucket: str = Query("1m"),
+    ) -> Dict[str, Any]:
+        try:
+            from_ts, to_ts = parse_range(
+                from_,
+                to,
+                default_span=timedelta(hours=1),
+                max_span=timedelta(days=7),
+                now_dt=clock(),
+            )
+            with connect_ro(settings.db_path, timeout=settings.busy_timeout_sec) as conn:
+                buckets = sensor_summary(conn, sensor_id, from_ts, to_ts, bucket=bucket)
+        except (InvalidRangeError, InvalidParameterError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "sensor_id": sensor_id,
+            "from": from_ts,
+            "to": to_ts,
+            "bucket": bucket,
+            "items": buckets,
+        }
+
+    @app.get("/api/stats")
+    def api_stats(date: Optional[str] = Query(None)) -> Dict[str, Any]:
+        try:
+            date_label, from_ts, to_ts = parse_kst_date_range(date, now_dt=clock())
+        except InvalidRangeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        with connect_ro(settings.db_path, timeout=settings.busy_timeout_sec) as conn:
+            stats = daily_stats(conn, from_ts, to_ts)
+        return {"date": date_label, "from": from_ts, "to": to_ts, **stats}
 
     return app

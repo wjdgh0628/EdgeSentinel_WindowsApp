@@ -89,7 +89,7 @@ def _make_services_ok():
         "edgesentinel-monitor": "active",
         "edgesentinel-recovery": "active",
         "edgesentinel-gateway": "active",
-        "edgesentinel-backend": "inactive",
+        "edgesentinel-backend": "active",
     }
 
 
@@ -215,7 +215,7 @@ class TestWeek5Day1SystemStatus(unittest.TestCase):
         sources = _make_valid_sources(self.now)
         res_ok = build_system_status(sources, s1, self.now, "orangepi-01")
         self.assertEqual(res_ok["components"]["services"]["status"], "ok")
-        self.assertNotIn("service_inactive:edgesentinel-backend", res_ok["warnings"])
+        self.assertIn("service_inactive:edgesentinel-backend", res_ok["warnings"])
 
         svcs_failed = dict(s1)
         svcs_failed["edgesentinel-ai"] = "failed"

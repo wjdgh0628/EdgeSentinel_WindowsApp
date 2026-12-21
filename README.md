@@ -41,11 +41,11 @@ EdgeSentinel/
 ├── recovery_manager/      # policy.py, main.py
 ├── backend/               # app.py, settings.py, db.py(mode=ro), queries.py, timeutil.py, main.py
 ├── iot_gateway/           # mqtt_client.py, shm.py, status.py, uplink.py, sensors.py, main.py
-├── deploy/                # edgesentinel-{ai,monitor,recovery,gateway}.service
+├── deploy/                # edgesentinel-{ai,monitor,recovery,gateway,backend}.service
 ├── config/config.yaml     # 단일 설정 파일
 ├── scripts/               # init_db, inspect_events, collect_calib, verify_npu_detector, verify_mqtt, sim_sensor, show_status
-├── tests/                 # 단위 테스트(93개) + 실기기 통합 테스트(2개)
-├── docs/                  # mqtt_topics.md, model_card.md, week2_results.md, week3_results.md, week4_results.md
+├── tests/                 # 단위 테스트(103개) + 실기기 통합 테스트(2개)
+├── docs/                  # api.md, mqtt_topics.md, model_card.md, week2~5_results.md
 └── requirements.txt
 ```
 
@@ -55,10 +55,10 @@ EdgeSentinel/
 # 서비스 파일 설치 및 자동 시작 등록
 sudo cp deploy/*.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now edgesentinel-ai edgesentinel-monitor edgesentinel-recovery edgesentinel-gateway
+sudo systemctl enable --now edgesentinel-ai edgesentinel-monitor edgesentinel-recovery edgesentinel-gateway edgesentinel-backend
 
 # 상태 및 로그 확인
-systemctl status edgesentinel-ai edgesentinel-monitor edgesentinel-recovery edgesentinel-gateway
+systemctl status edgesentinel-ai edgesentinel-monitor edgesentinel-recovery edgesentinel-gateway edgesentinel-backend
 journalctl -u edgesentinel-ai -f
 
 # 통합 시스템 상태 확인 (브로커/모니터 무관하게 /dev/shm에서 직접 합산)
@@ -102,10 +102,22 @@ python3 scripts/sim_sensor.py --count 9 --interval 1 --sensor-id env-02 --bad-ev
 
 > **센서 세션 유지 권장:** `edgesentinel-gateway`는 로컬 MQTT에 고정 client_id(`edgesentinel-gateway-local`, `clean_session=False`)로 구독합니다. gateway 재시작 중 메시지를 브로커가 보관하려면 **센서 발행 측도 QoS 1**을 사용해야 하며, 브로커 재시작까지 대비하려면 Mosquitto 설정에 `persistence true`를 권장합니다.
 
+
+### 백엔드 API 토큰 환경변수 (`/etc/edgesentinel/backend.env`)
+
+`config/config.yaml`의 `backend.host`가 기본값(`127.0.0.1`)이면 로컬 전용으로 인증 없이 동작합니다. LAN 개방(`0.0.0.0`) 시에는 16자 이상의 토큰이 필수입니다:
+
+```bash
+sudo mkdir -p /etc/edgesentinel
+echo 'EDGESENTINEL_BACKEND_TOKEN=change-this-to-a-strong-16plus-token' | sudo tee /etc/edgesentinel/backend.env >/dev/null
+sudo chmod 600 /etc/edgesentinel/backend.env
+sudo systemctl restart edgesentinel-backend
+```
+
 ## 4. 테스트 실행
 
 ```bash
-# 단위 테스트 (Mock 기반 — 93/93 통과)
+# 단위 테스트 (Mock 기반 — 103/103 통과)
 python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py tests/test_week5_backend.py -v
 
 # 실기기 통합 테스트 (서비스 중지 상태에서 실행)
@@ -114,6 +126,7 @@ python3 -m unittest tests/test_hardware_integration.py -v
 
 ## 5. 상세 문서
 
+- Read-Only REST API 명세: [docs/api.md](docs/api.md)
 - MQTT 토픽 및 JSON 스키마: [docs/mqtt_topics.md](docs/mqtt_topics.md)
 - YOLO26n 모델 카드 및 양자화 비교: [docs/model_card.md](docs/model_card.md)
 - 2주차 실측 결과 (30분 연속 실행 포함): [docs/week2_results.md](docs/week2_results.md)

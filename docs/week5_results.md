@@ -45,3 +45,22 @@
 - `backend/queries.py`: `parse_before_cursor()`에서 URL 미인코딩으로 공백이 된 `+`를 복원(`cap_ts.replace(" ", "+")`).
 - 단위 테스트: **93/93 통과** (`tests/test_week5_backend.py`에 `subprocess` paho 미로드 검증 및 미인코딩 커서 `+` 검증 2건 추가).
 - 실기기 확인: `curl -s '127.0.0.1:8000/api/events?limit=1'`의 `next_before` 원문을 인코딩 없이 붙여 다음 페이지 200 응답 확인.
+
+## Day 3: 센서·기간별 조회, 통계, 토큰 인증 및 백엔드 서비스 (2026-12-21)
+
+- **변경 요약:**
+  - `database/db.py`: `migrate()`에 `idx_events_type ON events(event_type, captured_at)` 추가 (멱등)
+  - `backend/timeutil.py`: 반열린 구간 `[from, to)` KST ISO 밀리초 정규화 `parse_range()` 및 일일 범위 `parse_kst_date_range()` 구현
+  - `backend/queries.py`, `backend/app.py`: `/api/events?from=&to=`, `/api/events/types`, `/api/sensors`(`MAX(measured_at)` 기준 + `sensors.json` 신선도 결합), `/api/sensors/{sensor_id}/readings`, `/api/sensors/{sensor_id}/summary`(Python 버킷팅 `1m`/`5m`/`1h`, 행·버킷 상한), `/api/stats?date=` 추가
+  - `backend/app.py`, `backend/main.py`: LAN 개방 시 16자 이상 Bearer 토큰 필수(`hmac.compare_digest`, 실패 시 401 + `WWW-Authenticate: Bearer`, 미설정 시 종료 코드 2)
+  - `deploy/edgesentinel-backend.service`: systemd 서비스 추가 (`Restart=on-failure`, `EnvironmentFile=-/etc/edgesentinel/backend.env`)
+  - `system_monitor/system_status.py`: `edgesentinel-backend` 경고 제외 예외 제거 (서비스 5종 모두 동일 감시)
+  - 문서: `docs/api.md` 신규 작성 (`EXPLAIN QUERY PLAN` 결과 포함), `README.md` 갱신
+- **단위 테스트:**
+  - 명령: `python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py tests/test_week5_backend.py -v`
+  - 결과: **103/103 통과 (`2.232s`)** *(Day 3 신규 10건 포함)*
+- **Orange Pi 실기기 짧은 검증 (`2026-12-21 11:48:16 ~ 11:48:30 KST`):**
+  1. `edgesentinel-backend.service` 설치·활성화 후 서비스 5종(`ai`, `monitor`, `recovery`, `gateway`, `backend`) 모두 `active` 확인 (**통과**)
+  2. `/api/events/types` (`person_detected: 944, vehicle_detected: 3, sensor_alert: 1`) 및 `/api/stats` (`unpublished_count: 0, uplink_backlog: 1273, readings_count: 2071`) 정상 응답 (**통과**)
+  3. `sim_sensor.py --count 5 --interval 1 --sensor-id env-01 --base 24 --spike-at 5 --spike-value 45` 실행 → `/api/sensors`(`env-01 value=45.0, stale=false`), `/readings`(`count=5, truncated=false`), `/summary?bucket=1m`(`min=24.0, max=45.0, avg=28.2, count=5`), `/api/events?source=sensor&limit=3`(신규 `sensor_alert` 즉시 반영) 확인 (**통과**)
+  4. `python3 scripts/show_status.py`에서 `services: ok (ai=active monitor=active recovery=active gateway=active backend=active)` 확인 (**통과**) *(참고: 백엔드 설정은 기본 로컬 전용 `127.0.0.1:8000` 유지; LAN 토큰 인증은 단위 테스트 20번에서 기동 거부·401·200 검증 완료)*

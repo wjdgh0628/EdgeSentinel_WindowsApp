@@ -31,7 +31,7 @@ SOURCES: Dict[str, str] = {
     "sensors": "sensors.json",
 }
 
-OPTIONAL_UNITS = frozenset({"edgesentinel-backend"})
+OPTIONAL_UNITS = frozenset()
 
 
 def read_json_file(path: Path) -> Optional[Dict[str, Any]]:

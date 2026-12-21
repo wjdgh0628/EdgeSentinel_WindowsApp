@@ -1,15 +1,25 @@
 """Read-only SQL queries and snapshot path validation (no FastAPI dependency)."""
 
 import json
+import math
+import re
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from backend.timeutil import parse_iso_dt, utc_sqlite_to_kst_iso
+from backend.timeutil import KST, InvalidRangeError, parse_iso_dt, utc_sqlite_to_kst_iso
+
+SENSOR_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+BUCKET_SECONDS: Dict[str, int] = {"1m": 60, "5m": 300, "1h": 3600}
 
 
 class InvalidCursorError(ValueError):
     """Raised when the pagination cursor `before` has an invalid format."""
+
+
+class InvalidParameterError(ValueError):
+    """Raised when a path/query parameter fails validation."""
 
 
 EVENT_COLUMNS = (
@@ -17,6 +27,12 @@ EVENT_COLUMNS = (
     "captured_at, inference_ms, snapshot_path, status, source, "
     "created_at, mqtt_published_at, uplink_forwarded_at"
 )
+
+
+def validate_sensor_id(sensor_id: str) -> str:
+    if not isinstance(sensor_id, str) or not SENSOR_ID_RE.match(sensor_id):
+        raise InvalidParameterError("sensor_id must match ^[A-Za-z0-9_.-]{1,64}$")
+    return sensor_id
 
 
 def parse_before_cursor(before: str) -> Tuple[str, str]:
@@ -64,6 +80,8 @@ def list_events(
     class_name: Optional[str] = None,
     source: Optional[str] = None,
     before: Optional[str] = None,
+    from_ts: Optional[str] = None,
+    to_ts: Optional[str] = None,
 ) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     clauses: List[str] = []
     params: List[Any] = []
@@ -77,6 +95,12 @@ def list_events(
     if source is not None:
         clauses.append("source = ?")
         params.append(source)
+    if from_ts is not None:
+        clauses.append("captured_at >= ?")
+        params.append(from_ts)
+    if to_ts is not None:
+        clauses.append("captured_at < ?")
+        params.append(to_ts)
     if before is not None:
         cap_ts, ev_id = parse_before_cursor(before)
         clauses.append("(captured_at < ? OR (captured_at = ? AND event_id < ?))")
@@ -105,6 +129,198 @@ def get_event(conn: sqlite3.Connection, event_id: str) -> Optional[Dict[str, Any
         (event_id,),
     ).fetchone()
     return _row_to_event(row) if row is not None else None
+
+
+def event_type_counts(
+    conn: sqlite3.Connection,
+    from_ts: str,
+    to_ts: str,
+) -> List[Dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT event_type, class_name, source, COUNT(*) AS cnt "
+        "FROM events "
+        "WHERE captured_at >= ? AND captured_at < ? "
+        "GROUP BY event_type, class_name, source "
+        "ORDER BY cnt DESC, event_type ASC, class_name ASC",
+        (from_ts, to_ts),
+    ).fetchall()
+    return [
+        {
+            "event_type": r["event_type"],
+            "class_name": r["class_name"],
+            "source": r["source"],
+            "count": int(r["cnt"]),
+        }
+        for r in rows
+    ]
+
+
+def list_sensors_latest(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
+    """Return latest reading per sensor ordered by MAX(measured_at) (not MAX(id))."""
+    rows = conn.execute(
+        "SELECT r.id, r.sensor_id, r.type, r.value, r.unit, r.measured_at, r.received_at "
+        "FROM sensor_readings r "
+        "INNER JOIN ("
+        "    SELECT sensor_id, MAX(measured_at) AS max_measured "
+        "    FROM sensor_readings "
+        "    GROUP BY sensor_id"
+        ") m ON r.sensor_id = m.sensor_id AND r.measured_at = m.max_measured "
+        "ORDER BY r.sensor_id ASC, r.id DESC"
+    ).fetchall()
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    for r in rows:
+        sid = r["sensor_id"]
+        if sid in seen:
+            continue
+        seen.add(sid)
+        out.append({
+            "sensor_id": sid,
+            "type": r["type"],
+            "value": float(r["value"]),
+            "unit": r["unit"],
+            "measured_at": r["measured_at"],
+            "received_at": utc_sqlite_to_kst_iso(r["received_at"]),
+        })
+    return out
+
+
+def list_sensor_readings(
+    conn: sqlite3.Connection,
+    sensor_id: str,
+    from_ts: str,
+    to_ts: str,
+    limit: int = 1000,
+) -> Tuple[List[Dict[str, Any]], bool]:
+    sid = validate_sensor_id(sensor_id)
+    lim = int(limit)
+    rows = conn.execute(
+        "SELECT id, sensor_id, type, value, unit, measured_at, received_at "
+        "FROM sensor_readings "
+        "WHERE sensor_id = ? AND measured_at >= ? AND measured_at < ? "
+        "ORDER BY measured_at ASC, id ASC LIMIT ?",
+        (sid, from_ts, to_ts, lim + 1),
+    ).fetchall()
+    truncated = len(rows) > lim
+    sliced = rows[:lim]
+    items = [
+        {
+            "sensor_id": r["sensor_id"],
+            "type": r["type"],
+            "value": float(r["value"]),
+            "unit": r["unit"],
+            "measured_at": r["measured_at"],
+            "received_at": utc_sqlite_to_kst_iso(r["received_at"]),
+        }
+        for r in sliced
+    ]
+    return items, truncated
+
+
+def sensor_summary(
+    conn: sqlite3.Connection,
+    sensor_id: str,
+    from_ts: str,
+    to_ts: str,
+    bucket: str = "1m",
+    max_buckets: int = 1500,
+    max_rows: int = 50000,
+) -> List[Dict[str, Any]]:
+    sid = validate_sensor_id(sensor_id)
+    if bucket not in BUCKET_SECONDS:
+        raise InvalidParameterError("bucket must be one of: 1m, 5m, 1h")
+    bucket_sec = BUCKET_SECONDS[bucket]
+
+    from_dt = parse_iso_dt(from_ts)
+    to_dt = parse_iso_dt(to_ts)
+    if from_dt is None or to_dt is None or from_dt >= to_dt:
+        raise InvalidRangeError("Invalid range for summary")
+    num_buckets = math.ceil((to_dt - from_dt).total_seconds() / bucket_sec)
+    if num_buckets > int(max_buckets):
+        raise InvalidRangeError(f"Bucket count ({num_buckets}) exceeds limit ({max_buckets})")
+
+    rows = conn.execute(
+        "SELECT value, measured_at "
+        "FROM sensor_readings "
+        "WHERE sensor_id = ? AND measured_at >= ? AND measured_at < ? "
+        "ORDER BY measured_at ASC LIMIT ?",
+        (sid, from_ts, to_ts, int(max_rows) + 1),
+    ).fetchall()
+    if len(rows) > int(max_rows):
+        raise InvalidRangeError(f"Reading count exceeds {max_rows}; narrow the time range")
+
+    buckets: Dict[int, Dict[str, Any]] = {}
+    for r in rows:
+        dt = parse_iso_dt(r["measured_at"])
+        if dt is None:
+            continue
+        b_epoch = (int(dt.timestamp()) // bucket_sec) * bucket_sec
+        val = float(r["value"])
+        slot = buckets.get(b_epoch)
+        if slot is None:
+            buckets[b_epoch] = {"min": val, "max": val, "sum": val, "count": 1}
+        else:
+            if val < slot["min"]:
+                slot["min"] = val
+            if val > slot["max"]:
+                slot["max"] = val
+            slot["sum"] += val
+            slot["count"] += 1
+
+    out: List[Dict[str, Any]] = []
+    for b_epoch in sorted(buckets.keys()):
+        slot = buckets[b_epoch]
+        out.append({
+            "start": datetime.fromtimestamp(b_epoch, tz=KST).isoformat(timespec="seconds"),
+            "min": round(slot["min"], 4),
+            "max": round(slot["max"], 4),
+            "avg": round(slot["sum"] / slot["count"], 4),
+            "count": int(slot["count"]),
+        })
+    return out
+
+
+def daily_stats(
+    conn: sqlite3.Connection,
+    from_ts: str,
+    to_ts: str,
+) -> Dict[str, Any]:
+    by_class_rows = conn.execute(
+        "SELECT class_name, COUNT(*) AS cnt FROM events "
+        "WHERE captured_at >= ? AND captured_at < ? GROUP BY class_name",
+        (from_ts, to_ts),
+    ).fetchall()
+    by_type_rows = conn.execute(
+        "SELECT event_type, COUNT(*) AS cnt FROM events "
+        "WHERE captured_at >= ? AND captured_at < ? GROUP BY event_type",
+        (from_ts, to_ts),
+    ).fetchall()
+    sensor_alerts = conn.execute(
+        "SELECT COUNT(*) FROM events "
+        "WHERE source = 'sensor' AND captured_at >= ? AND captured_at < ?",
+        (from_ts, to_ts),
+    ).fetchone()[0]
+    unpublished_count = conn.execute(
+        "SELECT COUNT(*) FROM events "
+        "WHERE source = 'camera' AND mqtt_published_at IS NULL"
+    ).fetchone()[0]
+    uplink_backlog = conn.execute(
+        "SELECT COUNT(*) FROM events WHERE uplink_forwarded_at IS NULL"
+    ).fetchone()[0]
+    readings_count = conn.execute(
+        "SELECT COUNT(*) FROM sensor_readings "
+        "WHERE measured_at >= ? AND measured_at < ?",
+        (from_ts, to_ts),
+    ).fetchone()[0]
+
+    return {
+        "events_by_class": {r["class_name"]: int(r["cnt"]) for r in by_class_rows},
+        "events_by_type": {r["event_type"]: int(r["cnt"]) for r in by_type_rows},
+        "sensor_alerts": int(sensor_alerts),
+        "unpublished_count": int(unpublished_count),
+        "uplink_backlog": int(uplink_backlog),
+        "readings_count": int(readings_count),
+    }
 
 
 def resolve_snapshot(

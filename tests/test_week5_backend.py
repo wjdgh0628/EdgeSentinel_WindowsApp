@@ -325,5 +325,215 @@ class TestWeek5Day2Backend(unittest.TestCase):
         self.assertEqual([x["event_id"] for x in r2.json()["items"]], ["e1"])
 
 
+    def test_12_parse_range_formats_and_errors(self):
+        from backend.timeutil import InvalidRangeError, parse_range
+
+        # Date only: from=00:00, to=next day 00:00
+        f1, t1 = parse_range("2026-12-20", "2026-12-20", timedelta(hours=24), timedelta(days=31), self.now)
+        self.assertEqual(f1, "2026-12-20T00:00:00.000+09:00")
+        self.assertEqual(t1, "2026-12-21T00:00:00.000+09:00")
+
+        # Naive ISO -> assumed KST; UTC offset -> converted to KST
+        f2, t2 = parse_range("2026-12-21T09:00:00", "2026-12-21T01:00:00+00:00", timedelta(hours=1), timedelta(days=31), self.now)
+        self.assertEqual(f2, "2026-12-21T09:00:00.000+09:00")
+        self.assertEqual(t2, "2026-12-21T10:00:00.000+09:00")
+
+        # Default span when both None
+        fd, td = parse_range(None, None, timedelta(hours=1), timedelta(days=7), self.now)
+        self.assertEqual(fd, "2026-12-21T09:00:05.000+09:00")
+        self.assertEqual(td, "2026-12-21T10:00:05.000+09:00")
+
+        # from >= to -> error
+        with self.assertRaises(InvalidRangeError):
+            parse_range("2026-12-21T10:00:00+09:00", "2026-12-21T10:00:00+09:00", timedelta(hours=1), timedelta(days=31), self.now)
+
+        # > 31 days -> error
+        with self.assertRaises(InvalidRangeError):
+            parse_range("2026-11-01", "2026-12-21", timedelta(hours=1), timedelta(days=31), self.now)
+
+    def test_13_events_range_half_open_boundaries(self):
+        _insert_event(self.db_path, "e-in", "2026-12-21T09:00:00.000+09:00")
+        _insert_event(self.db_path, "e-out", "2026-12-21T10:00:00.000+09:00")
+
+        r = self.client.get(
+            "/api/events",
+            params={"from": "2026-12-21T09:00:00+09:00", "to": "2026-12-21T10:00:00+09:00"},
+        )
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([x["event_id"] for x in r.json()["items"]], ["e-in"])
+
+    def test_14_event_types_aggregation(self):
+        _insert_event(self.db_path, "e1", "2026-12-21T09:10:00.000+09:00", "person_detected", "person", "camera")
+        _insert_event(self.db_path, "e2", "2026-12-21T09:20:00.000+09:00", "person_detected", "person", "camera")
+        _insert_event(self.db_path, "e3", "2026-12-21T09:30:00.000+09:00", "sensor_alert", "temperature", "sensor")
+
+        r = self.client.get("/api/events/types")
+        self.assertEqual(r.status_code, 200)
+        items = r.json()["items"]
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0], {"event_type": "person_detected", "class_name": "person", "source": "camera", "count": 2})
+        self.assertEqual(items[1], {"event_type": "sensor_alert", "class_name": "temperature", "source": "sensor", "count": 1})
+
+    def test_15_sensors_latest_uses_max_measured_at_and_shm_freshness(self):
+        with sqlite3.connect(str(self.db_path)) as conn:
+            # First insert newer measured_at (id=1), then late-arriving older measured_at (id=2)
+            conn.execute(
+                "INSERT INTO sensor_readings (sensor_id, type, value, unit, measured_at, received_at) "
+                "VALUES ('env-01', 'temperature', 25.5, 'C', '2026-12-21T10:00:00.000+09:00', '2026-12-21 01:00:00')"
+            )
+            conn.execute(
+                "INSERT INTO sensor_readings (sensor_id, type, value, unit, measured_at, received_at) "
+                "VALUES ('env-01', 'temperature', 19.0, 'C', '2026-12-21T09:50:00.000+09:00', '2026-12-21 01:00:02')"
+            )
+
+        # 1) No sensors.json -> stale: None
+        r1 = self.client.get("/api/sensors")
+        self.assertEqual(r1.status_code, 200)
+        it1 = r1.json()["items"][0]
+        self.assertAlmostEqual(it1["value"], 25.5)
+        self.assertEqual(it1["measured_at"], "2026-12-21T10:00:00.000+09:00")
+        self.assertEqual(it1["received_at"], "2026-12-21T10:00:00+09:00")
+        self.assertIsNone(it1["stale"])
+
+        # 2) Fresh sensors.json -> stale merged
+        fresh_ts = (self.now - timedelta(seconds=5)).isoformat(timespec="seconds")
+        (self.shm_dir / "sensors.json").write_text(
+            json.dumps({
+                "timestamp": fresh_ts,
+                "sensors": {"env-01": {"stale": False, "last_seen": fresh_ts}},
+            }),
+            encoding="utf-8",
+        )
+        r2 = self.client.get("/api/sensors")
+        self.assertFalse(r2.json()["items"][0]["stale"])
+        self.assertEqual(r2.json()["items"][0]["last_seen"], fresh_ts)
+
+        # 3) Stale sensors.json (> 90s) -> stale: None
+        old_ts = (self.now - timedelta(seconds=120)).isoformat(timespec="seconds")
+        (self.shm_dir / "sensors.json").write_text(
+            json.dumps({"timestamp": old_ts, "sensors": {"env-01": {"stale": False, "last_seen": old_ts}}}),
+            encoding="utf-8",
+        )
+        r3 = self.client.get("/api/sensors")
+        self.assertIsNone(r3.json()["items"][0]["stale"])
+
+    def test_16_sensor_readings_order_truncated_and_validation(self):
+        with sqlite3.connect(str(self.db_path)) as conn:
+            for i in range(4):
+                conn.execute(
+                    "INSERT INTO sensor_readings (sensor_id, type, value, unit, measured_at) "
+                    "VALUES ('env-01', 'temperature', ?, 'C', ?)",
+                    (20.0 + i, f"2026-12-21T09:30:0{i}.000+09:00"),
+                )
+
+        r = self.client.get("/api/sensors/env-01/readings", params={"limit": 2})
+        self.assertEqual(r.status_code, 200)
+        d = r.json()
+        self.assertTrue(d["truncated"])
+        self.assertEqual([x["value"] for x in d["items"]], [20.0, 21.0])
+
+        # Invalid sensor_id -> 400
+        self.assertEqual(self.client.get("/api/sensors/bad$id/readings").status_code, 400)
+        # Nonexistent sensor -> 200 empty array
+        r_empty = self.client.get("/api/sensors/no-such-sensor/readings")
+        self.assertEqual(r_empty.status_code, 200)
+        self.assertEqual(r_empty.json()["items"], [])
+
+    def test_17_sensor_summary_buckets_and_limit(self):
+        with sqlite3.connect(str(self.db_path)) as conn:
+            conn.execute("INSERT INTO sensor_readings (sensor_id, type, value, unit, measured_at) VALUES ('env-01', 'temperature', 20.0, 'C', '2026-12-21T09:10:05.000+09:00')")
+            conn.execute("INSERT INTO sensor_readings (sensor_id, type, value, unit, measured_at) VALUES ('env-01', 'temperature', 24.0, 'C', '2026-12-21T09:10:45.000+09:00')")
+            conn.execute("INSERT INTO sensor_readings (sensor_id, type, value, unit, measured_at) VALUES ('env-01', 'temperature', 30.0, 'C', '2026-12-21T09:11:10.000+09:00')")
+
+        r = self.client.get("/api/sensors/env-01/summary", params={"bucket": "1m"})
+        self.assertEqual(r.status_code, 200)
+        items = r.json()["items"]
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0], {"start": "2026-12-21T09:10:00+09:00", "min": 20.0, "max": 24.0, "avg": 22.0, "count": 2})
+        self.assertEqual(items[1], {"start": "2026-12-21T09:11:00+09:00", "min": 30.0, "max": 30.0, "avg": 30.0, "count": 1})
+
+        # 7 days with 1m bucket = 10080 > 1500 -> 400
+        r_too_many = self.client.get(
+            "/api/sensors/env-01/summary",
+            params={"from": "2026-12-15", "to": "2026-12-20", "bucket": "1m"},
+        )
+        self.assertEqual(r_too_many.status_code, 400)
+
+    def test_18_daily_stats(self):
+        _insert_event(self.db_path, "c1", "2026-12-21T08:00:00.000+09:00", "person_detected", "person", "camera", mqtt_published_at=None, uplink_forwarded_at=None)
+        _insert_event(self.db_path, "c2", "2026-12-21T09:00:00.000+09:00", "vehicle_detected", "car", "camera", mqtt_published_at="2026-12-21 00:00:05", uplink_forwarded_at="2026-12-21 00:00:10")
+        _insert_event(self.db_path, "s1", "2026-12-21T09:30:00.000+09:00", "sensor_alert", "temperature", "sensor", mqtt_published_at=None, uplink_forwarded_at=None)
+        with sqlite3.connect(str(self.db_path)) as conn:
+            conn.execute("INSERT INTO sensor_readings (sensor_id, type, value, unit, measured_at) VALUES ('env-01', 'temperature', 45.0, 'C', '2026-12-21T09:30:00.000+09:00')")
+
+        r = self.client.get("/api/stats", params={"date": "2026-12-21"})
+        self.assertEqual(r.status_code, 200)
+        d = r.json()
+        self.assertEqual(d["events_by_class"], {"person": 1, "car": 1, "temperature": 1})
+        self.assertEqual(d["events_by_type"], {"person_detected": 1, "vehicle_detected": 1, "sensor_alert": 1})
+        self.assertEqual(d["sensor_alerts"], 1)
+        self.assertEqual(d["unpublished_count"], 1)  # camera only!
+        self.assertEqual(d["uplink_backlog"], 2)     # c1 + s1
+        self.assertEqual(d["readings_count"], 1)
+
+    def test_19_migrate_creates_idx_events_type_idempotently(self):
+        from database.db import migrate
+
+        _insert_event(self.db_path, "keep1", "2026-12-21T08:00:00.000+09:00")
+        conn = sqlite3.connect(str(self.db_path))
+        migrate(conn)
+        migrate(conn)
+        indexes = [r[1] for r in conn.execute("PRAGMA index_list(events)").fetchall()]
+        cnt = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+        conn.close()
+        self.assertEqual(indexes.count("idx_events_type"), 1)
+        self.assertEqual(cnt, 1)
+
+    def test_20_token_auth_startup_and_requests(self):
+        from backend.app import create_app
+        from backend.main import run_server
+        from backend.settings import BackendSettings
+
+        lan_settings = BackendSettings(
+            root=self.root,
+            db_path=self.db_path,
+            snapshot_dir=Path("data/events"),
+            host="0.0.0.0",
+            port=8000,
+            shm_dir=self.shm_dir,
+        )
+        fake_runner = MagicMock()
+        # No token -> exit 2
+        self.assertEqual(run_server(lan_settings, environ={}, runner=fake_runner), 2)
+        # 15-char token -> exit 2
+        self.assertEqual(run_server(lan_settings, environ={"EDGESENTINEL_BACKEND_TOKEN": "a" * 15}, runner=fake_runner), 2)
+        fake_runner.assert_not_called()
+
+        # 16+ char token -> starts and protects /api/*
+        secret = "s3cr3t-token-123456"
+        self.assertEqual(run_server(lan_settings, environ={"EDGESENTINEL_BACKEND_TOKEN": secret}, runner=fake_runner), 0)
+        fake_runner.assert_called_once()
+
+        authed_app = create_app(lan_settings, service_checker=self.fake_checker, clock=lambda: self.now, auth_token=secret)
+        authed_client = TestClient(authed_app)
+        r_no = authed_client.get("/api/health")
+        self.assertEqual(r_no.status_code, 401)
+        self.assertEqual(r_no.headers.get("www-authenticate"), "Bearer")
+        self.assertEqual(authed_client.get("/api/health", headers={"Authorization": "Bearer wrong"}).status_code, 401)
+        self.assertEqual(authed_client.get("/api/health", headers={"Authorization": f"Bearer {secret}"}).status_code, 200)
+
+        # Localhost mode requires no header
+        self.assertEqual(self.client.get("/api/health").status_code, 200)
+
+    def test_21_read_only_db_preserved_across_new_endpoints(self):
+        _insert_event(self.db_path, "e1", "2026-12-21T09:00:00.000+09:00")
+        with sqlite3.connect(str(self.db_path)) as conn:
+            conn.execute("INSERT INTO sensor_readings (sensor_id, type, value, unit, measured_at) VALUES ('env-01', 'temperature', 24.0, 'C', '2026-12-21T09:30:00.000+09:00')")
+        mtime_before = self.db_path.stat().st_mtime_ns
+        for url in ("/api/events/types", "/api/sensors", "/api/sensors/env-01/readings", "/api/sensors/env-01/summary", "/api/stats"):
+            self.assertEqual(self.client.get(url).status_code, 200, f"Failed {url}")
+        self.assertEqual(self.db_path.stat().st_mtime_ns, mtime_before)
+
+
 if __name__ == "__main__":
     unittest.main()

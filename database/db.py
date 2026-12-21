@@ -70,6 +70,9 @@ def migrate(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_events_uplink ON events(uplink_forwarded_at, captured_at)"
     )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_events_type ON events(event_type, captured_at)"
+    )
     conn.executescript(SENSOR_SCHEMA)
     has_ux = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='index' AND name='ux_sensor_reading'"
