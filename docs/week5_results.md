@@ -23,3 +23,18 @@
 - `system_monitor/system_status.py`: `VALID_STATUSES`에 `error`(NPU 점검 실패), `missing`(카메라 장치 없음)을 추가하고, 미등록 상태는 `status: "unknown"`으로 정규화하되 원래 값을 `raw_status` 필드에 보존하도록 수정. `ServiceChecker`의 `systemctl` 타임아웃/오류 실패 결과(`None`)도 `interval_sec`(30초) 동안 캐시해 모니터 루프 블로킹을 방지.
 - 단위 테스트: **82/82 통과** (`tests/test_week5.py`에 `error`/`missing`/`raw_status` 보존 및 `ServiceChecker` 실패 캐시 테스트 2건 추가).
 - 실기기 확인: `edgesentinel-monitor` 재시작 후 `python3 scripts/show_status.py` 정상 출력 확인.
+
+## Day 2: FastAPI 읽기 전용 백엔드 (상태·이벤트·스냅샷 API) (2026-12-21)
+
+- **변경 요약:**
+  - `requirements.txt`: Orange Pi(Ubuntu 22.04, Python 3.10, aarch64)에 설치된 `fastapi==0.162.5`, `uvicorn==0.54.0`, `httpx==0.29.0` 고정
+  - `config/config.yaml`: `backend` 설정 블록 추가 (`host: 127.0.0.1`, `port: 8000`, `token_env`, `shm_dir`, `status_stale_sec: 30`, `max_page_size: 200`)
+  - `backend/`: `settings.py`, `db.py`(`?mode=ro` 읽기 전용 연결, `EventRepository` 미사용), `timeutil.py`(`iot_gateway/status.py`의 `utc_sqlite_to_kst_iso()` 재사용), `queries.py`(커서 페이지네이션 `captured_at DESC, event_id DESC`, 필터 파라미터 바인딩, `resolve_snapshot()` 경로 탈출·심볼릭 링크 차단), `app.py`(`/api/health`, `/api/status`, `/api/events`, `/api/events/{event_id}`, `/api/events/{event_id}/snapshot`), `main.py`(`127.0.0.1` 외 바인딩 차단)
+- **단위 테스트:**
+  - 명령: `python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py tests/test_week5_backend.py -v`
+  - 결과: **91/91 통과 (`0.836s`)** *(신규 `tests/test_week5_backend.py` 9건 포함)*
+- **Orange Pi 실기기 짧은 검증 (`2026-12-21 11:33:20 ~ 11:33:54 KST`):**
+  1. 서비스 4종 `active` 상태에서 `python3 backend/main.py` 기동 후 `/api/health` → `200 {"status":"ok","db":"ok","time":"2026-12-21T11:33:23+09:00"}` (**통과**)
+  2. `/api/status` → `200`, `overall: "ok"`, `served_from: "system_status"` 확인 (**통과**)
+  3. `/api/events?limit=3` → 최근 3건 + `next_before` 반환, 스냅샷 이벤트(`f19f4496-b9b6-45c6-b896-071368fc9b00`) 상세 `snapshot_available: true` 및 `/snapshot` → `HTTP 200 image/jpeg 188533B` (`file`: `JPEG image data, 1280x720`) 확인 (**통과**)
+  4. 백엔드 실행 중 신규 이벤트(`sensor_alert` 및 카메라 `person_detected`) 즉시 조회 반영, `journalctl -u edgesentinel-ai` `database is locked` 오류 **0건** 확인 후 백엔드 정상 종료 (**통과**)

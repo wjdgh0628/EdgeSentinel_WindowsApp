@@ -84,3 +84,11 @@ sensors:
   rules:
     - {type: "temperature", op: ">", value: 40, cooldown_sec: 60}
     - {type: "humidity", op: ">", value: 85, cooldown_sec: 60}
+
+backend:
+  host: "127.0.0.1"
+  port: 8000
+  token_env: "EDGESENTINEL_BACKEND_TOKEN"
+  shm_dir: "/dev/shm/edgesentinel"
+  status_stale_sec: 30
+  max_page_size: 200

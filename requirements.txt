@@ -7,3 +7,6 @@ opencv-python==5.0.0.93
 paho-mqtt==1.5.1
 PyYAML==5.4.1
 ultralytics==8.4.215
+fastapi==0.162.5
+uvicorn==0.54.0
+httpx==0.29.0  # test only

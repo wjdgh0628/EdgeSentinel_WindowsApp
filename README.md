@@ -39,11 +39,12 @@ EdgeSentinel/
 ├── database/              # models.py, db.py, event_repository.py
 ├── system_monitor/        # metrics.py, health.py, diagnostics.py, retention.py, system_status.py, main.py
 ├── recovery_manager/      # policy.py, main.py
+├── backend/               # app.py, settings.py, db.py(mode=ro), queries.py, timeutil.py, main.py
 ├── iot_gateway/           # mqtt_client.py, shm.py, status.py, uplink.py, sensors.py, main.py
 ├── deploy/                # edgesentinel-{ai,monitor,recovery,gateway}.service
 ├── config/config.yaml     # 단일 설정 파일
 ├── scripts/               # init_db, inspect_events, collect_calib, verify_npu_detector, verify_mqtt, sim_sensor, show_status
-├── tests/                 # 단위 테스트(82개) + 실기기 통합 테스트(2개)
+├── tests/                 # 단위 테스트(91개) + 실기기 통합 테스트(2개)
 ├── docs/                  # mqtt_topics.md, model_card.md, week2_results.md, week3_results.md, week4_results.md
 └── requirements.txt
 ```
@@ -104,8 +105,8 @@ python3 scripts/sim_sensor.py --count 9 --interval 1 --sensor-id env-02 --bad-ev
 ## 4. 테스트 실행
 
 ```bash
-# 단위 테스트 (Mock 기반 — 82/82 통과)
-python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py -v
+# 단위 테스트 (Mock 기반 — 91/91 통과)
+python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py tests/test_week5_backend.py -v
 
 # 실기기 통합 테스트 (서비스 중지 상태에서 실행)
 python3 -m unittest tests/test_hardware_integration.py -v
