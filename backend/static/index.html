@@ -363,6 +363,9 @@
     selectedSensor: null,
     lastStatus: null,
     currentBlobUrl: null,
+    filterGen: 0,
+    pendingReset: false,
+    authPending: false,
     inFlight: { status: false, events: false, sensors: false, chart: false, stats: false },
     timers: {},
   };
@@ -412,11 +415,13 @@
   }
 
   function showTokenModal() {
+    state.authPending = true;
     document.getElementById("tokenModal").classList.add("show");
     document.getElementById("tokenInput").focus();
   }
 
   function hideTokenModal() {
+    state.authPending = false;
     document.getElementById("tokenModal").classList.remove("show");
   }
 
@@ -424,13 +429,15 @@
     const ctrl = new AbortController();
     const tid = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
     const headers = {};
-    const tok = localStorage.getItem(TOKEN_KEY);
-    if (tok) headers["Authorization"] = "Bearer " + tok;
+    const sentTok = localStorage.getItem(TOKEN_KEY) || null;
+    if (sentTok) headers["Authorization"] = "Bearer " + sentTok;
     try {
       const resp = await fetch(url, { headers: headers, signal: ctrl.signal });
       if (resp.status === 401) {
-        localStorage.removeItem(TOKEN_KEY);
-        showTokenModal();
+        if ((localStorage.getItem(TOKEN_KEY) || null) === sentTok) {
+          localStorage.removeItem(TOKEN_KEY);
+          showTokenModal();
+        }
         throw new Error("unauthorized");
       }
       if (!resp.ok) {
@@ -448,6 +455,12 @@
     } finally {
       clearTimeout(tid);
     }
+  }
+
+  function translateReason(reason) {
+    if (reason === "source_stale") return "상태 파일 지연";
+    if (reason === "source_missing") return "상태 파일 없음";
+    return reason || "-";
   }
 
   function translateWarning(code, statusData) {
@@ -486,12 +499,12 @@
       .join(", ");
 
     const items = [
-      { title: "AI 엔진", st: (c.ai_engine && c.ai_engine.status) || "unknown", body: "인스턴스: " + ((c.ai_engine && c.ai_engine.instance_id) || (c.ai_engine && c.ai_engine.reason) || "-") },
-      { title: "NPU", st: (c.npu && c.npu.status) || "unknown", body: (c.npu && (c.npu.detail || c.npu.reason)) || "-" },
-      { title: "카메라", st: (c.camera && c.camera.status) || "unknown", body: (c.camera && c.camera.device ? (c.camera.device + " (프레임 " + (c.camera.frames_fresh ? "정상" : "지연") + ")") : ((c.camera && c.camera.reason) || "-")) },
+      { title: "AI 엔진", st: (c.ai_engine && c.ai_engine.status) || "unknown", body: "인스턴스: " + ((c.ai_engine && c.ai_engine.instance_id) || translateReason(c.ai_engine && c.ai_engine.reason)) },
+      { title: "NPU", st: (c.npu && c.npu.status) || "unknown", body: (c.npu && c.npu.detail) || translateReason(c.npu && c.npu.reason) },
+      { title: "카메라", st: (c.camera && c.camera.status) || "unknown", body: (c.camera && c.camera.device ? (c.camera.device + " (프레임 " + (c.camera.frames_fresh ? "정상" : "지연") + ")") : translateReason(c.camera && c.camera.reason)) },
       { title: "로컬 MQTT", st: (c.mqtt && c.mqtt.status) || "unknown", body: "브로커 연결: " + (c.mqtt && c.mqtt.broker_connected === true ? "연결됨" : (c.mqtt && c.mqtt.broker_connected === false ? "끊김" : "-")) },
-      { title: "업링크", st: (c.uplink && c.uplink.status) || "unknown", body: "대기 " + ((c.uplink && c.uplink.backlog) ?? "-") + "건 / 최근: " + fmtShortTime(c.uplink && c.uplink.last_uplinked_at) },
-      { title: "센서", st: (c.sensors && c.sensors.status) || "unknown", body: (c.sensors && c.sensors.reason) ? c.sensors.reason : ("총 " + ((c.sensors && c.sensors.count) ?? 0) + "개 / 무응답 " + ((c.sensors && c.sensors.stale && c.sensors.stale.length) || 0) + "개") },
+      { title: "업링크", st: (c.uplink && c.uplink.status) || "unknown", body: (c.uplink && c.uplink.reason) ? translateReason(c.uplink.reason) : ("대기 " + ((c.uplink && c.uplink.backlog) ?? "-") + "건 / 최근: " + fmtShortTime(c.uplink && c.uplink.last_uplinked_at)) },
+      { title: "센서", st: (c.sensors && c.sensors.status) || "unknown", body: (c.sensors && c.sensors.reason) ? translateReason(c.sensors.reason) : ("총 " + ((c.sensors && c.sensors.count) ?? 0) + "개 / 무응답 " + ((c.sensors && c.sensors.stale && c.sensors.stale.length) || 0) + "개") },
       { title: "저장", st: (c.storage && c.storage.status) || "unknown", body: "디스크 " + ((c.storage && c.storage.disk_percent) ?? "-") + "% / 미발행 " + ((c.storage && c.storage.unpublished_count) ?? "-") + " / 스풀 " + ((c.storage && c.storage.spool_count) ?? "-") },
       { title: "서비스", st: (c.services && c.services.status) || "unknown", body: "활성 " + activeCnt + "/" + totalCnt },
       { title: "데이터 출처", st: data.served_from === "system_status" ? "ok" : "degraded", body: (data.served_from || "-") + " (" + srcAges + ")" },
@@ -563,11 +576,42 @@
     return "/api/events?" + params.toString();
   }
 
+  function showEventsLoading() {
+    const tbody = document.getElementById("eventsBody");
+    clearChildren(tbody);
+    const tr = el("tr");
+    const td = el("td", "meta", "불러오는 중...");
+    td.colSpan = 7;
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+    document.getElementById("loadMoreBtn").disabled = true;
+  }
+
+  function onFilterChange() {
+    state.filterGen += 1;
+    state.events = [];
+    state.eventIds = new Set();
+    state.nextBefore = null;
+    state.expanded = false;
+    showEventsLoading();
+    if (state.inFlight.events) {
+      state.pendingReset = true;
+      return;
+    }
+    pollEvents(true);
+  }
+
   async function pollEvents(reset) {
-    if (state.inFlight.events) return;
+    if (state.authPending) return;
+    if (state.inFlight.events) {
+      if (reset) state.pendingReset = true;
+      return;
+    }
     state.inFlight.events = true;
+    const gen = state.filterGen;
     try {
       const data = await apiFetch(buildEventsUrl(null), false);
+      if (gen !== state.filterGen) return;
       const fetched = data.items || [];
       if (reset || state.events.length === 0) {
         state.events = fetched;
@@ -601,14 +645,20 @@
     } catch (_) {
     } finally {
       state.inFlight.events = false;
+      if (state.pendingReset) {
+        state.pendingReset = false;
+        pollEvents(true);
+      }
     }
   }
 
   async function loadMoreEvents() {
-    if (!state.nextBefore || state.inFlight.events) return;
+    if (state.authPending || !state.nextBefore || state.inFlight.events) return;
     state.inFlight.events = true;
+    const gen = state.filterGen;
     try {
       const data = await apiFetch(buildEventsUrl(state.nextBefore), false);
+      if (gen !== state.filterGen) return;
       const fetched = data.items || [];
       for (const item of fetched) {
         if (!state.eventIds.has(item.event_id)) {
@@ -622,10 +672,15 @@
     } catch (_) {
     } finally {
       state.inFlight.events = false;
+      if (state.pendingReset) {
+        state.pendingReset = false;
+        pollEvents(true);
+      }
     }
   }
 
   async function loadEventTypes() {
+    if (state.authPending) return;
     try {
       const data = await apiFetch("/api/events/types", false);
       const sel = document.getElementById("typeFilter");
@@ -840,7 +895,7 @@
   }
 
   async function pollStatus() {
-    if (state.inFlight.status) return;
+    if (state.authPending || state.inFlight.status) return;
     state.inFlight.status = true;
     try {
       const data = await apiFetch("/api/status", false);
@@ -852,7 +907,7 @@
   }
 
   async function pollSensors() {
-    if (state.inFlight.sensors) return;
+    if (state.authPending || state.inFlight.sensors) return;
     state.inFlight.sensors = true;
     try {
       const data = await apiFetch("/api/sensors", false);
@@ -864,7 +919,7 @@
   }
 
   async function pollChart() {
-    if (!state.selectedSensor || state.inFlight.chart) return;
+    if (state.authPending || !state.selectedSensor || state.inFlight.chart) return;
     state.inFlight.chart = true;
     const sid = state.selectedSensor;
     try {
@@ -877,7 +932,7 @@
   }
 
   async function pollStats() {
-    if (state.inFlight.stats) return;
+    if (state.authPending || state.inFlight.stats) return;
     state.inFlight.stats = true;
     try {
       const data = await apiFetch("/api/stats", false);
@@ -939,8 +994,8 @@
     }
   });
 
-  document.getElementById("typeFilter").addEventListener("change", () => pollEvents(true));
-  document.getElementById("sourceFilter").addEventListener("change", () => pollEvents(true));
+  document.getElementById("typeFilter").addEventListener("change", onFilterChange);
+  document.getElementById("sourceFilter").addEventListener("change", onFilterChange);
   document.getElementById("loadMoreBtn").addEventListener("click", loadMoreEvents);
   document.getElementById("closeModalBtn").addEventListener("click", closeEventModal);
   document.getElementById("eventModal").addEventListener("click", (e) => {
@@ -950,7 +1005,7 @@
     localStorage.removeItem(TOKEN_KEY);
     showTokenModal();
   });
-  document.getElementById("saveTokenBtn").addEventListener("click", () => {
+  function saveTokenAndRefresh() {
     const val = document.getElementById("tokenInput").value.trim();
     if (val) {
       localStorage.setItem(TOKEN_KEY, val);
@@ -958,6 +1013,10 @@
       hideTokenModal();
       refreshAll();
     }
+  }
+  document.getElementById("saveTokenBtn").addEventListener("click", saveTokenAndRefresh);
+  document.getElementById("tokenInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") saveTokenAndRefresh();
   });
 
   refreshAll();

@@ -92,3 +92,12 @@
   3. 대시보드 스크린샷 저장: `docs/images/week5_dashboard.png`
 
 ![EdgeSentinel 대시보드](images/week5_dashboard.png)
+
+### Day 4 보완 (2026-12-21)
+
+- `backend/static/index.html`:
+  - `state.filterGen` 세대 카운터와 `state.pendingReset`을 도입해 필터 변경 시 진행 중인 구 요청 응답을 폐기하고 즉시 `"불러오는 중..."` 표시 후 최신 필터로 재조회하도록 수정.
+  - `apiFetch`가 요청 시 보낸 토큰(`sentTok`)과 현재 `localStorage` 값이 일치할 때만 401에서 토큰을 삭제하도록 수정하고, 토큰 입력창 표시 중 폴링을 멈추는 `state.authPending` 플래그 및 Enter 키 저장 추가.
+  - 상태 카드 본문의 `source_stale`/`source_missing`을 한국어("상태 파일 지연"/"상태 파일 없음")로 표시.
+- 단위 테스트: **106/106 통과 (`2.465s`)** (외부 URL 없음·`innerHTML` 미사용 포함).
+- 실기기 브라우저 확인: SSH 포트 포워딩 대시보드에서 `#sourceFilter` 연속 전환(`전체 → 카메라 → 센서`) 후 표 11건 전부 `센서` 행만 표시, 콘솔 오류 0건 확인.
