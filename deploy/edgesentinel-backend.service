@@ -10,6 +10,7 @@ EnvironmentFile=-/etc/edgesentinel/backend.env
 ExecStart=/usr/bin/python3 backend/main.py
 Restart=on-failure
 RestartSec=5
+RestartPreventExitStatus=2
 
 [Install]
 WantedBy=multi-user.target

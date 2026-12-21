@@ -535,5 +535,35 @@ class TestWeek5Day2Backend(unittest.TestCase):
         self.assertEqual(self.db_path.stat().st_mtime_ns, mtime_before)
 
 
+    def test_22_auth_header_edge_cases_non_ascii_and_scheme(self):
+        from backend.app import create_app
+        from backend.settings import BackendSettings
+
+        secret = "s3cr3t-token-123456"
+        lan_settings = BackendSettings(
+            root=self.root,
+            db_path=self.db_path,
+            snapshot_dir=Path("data/events"),
+            host="0.0.0.0",
+            port=8000,
+            shm_dir=self.shm_dir,
+        )
+        authed_app = create_app(lan_settings, service_checker=self.fake_checker, clock=lambda: self.now, auth_token=secret)
+        client = TestClient(authed_app)
+
+        # Non-ASCII token (latin-1) -> 401 (must not 500)
+        import httpx
+        r_non_ascii = client.get("/api/health", headers=httpx.Headers([(b"authorization", b"Bearer \xe9\xe9")]))
+        self.assertEqual(r_non_ascii.status_code, 401)
+
+        # Token without Bearer prefix -> 401
+        r_no_scheme = client.get("/api/health", headers={"Authorization": secret})
+        self.assertEqual(r_no_scheme.status_code, 401)
+
+        # Lowercase 'bearer' with valid token -> 200
+        r_lower = client.get("/api/health", headers={"Authorization": f"bearer {secret}"})
+        self.assertEqual(r_lower.status_code, 200)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -80,7 +80,16 @@ def create_app(
         if effective_token is not None and request.url.path.startswith("/api/"):
             auth_header = request.headers.get("authorization") or ""
             scheme, _, supplied = auth_header.partition(" ")
-            if scheme.lower() != "bearer" or not hmac.compare_digest(supplied, effective_token):
+            matched = False
+            if scheme.lower() == "bearer":
+                try:
+                    matched = hmac.compare_digest(
+                        supplied.encode("utf-8", "surrogateescape"),
+                        effective_token.encode("utf-8"),
+                    )
+                except (TypeError, UnicodeError):
+                    matched = False
+            if not matched:
                 return JSONResponse(
                     status_code=401,
                     content={"error": "unauthorized"},

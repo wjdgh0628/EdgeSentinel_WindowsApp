@@ -64,3 +64,10 @@
   2. `/api/events/types` (`person_detected: 944, vehicle_detected: 3, sensor_alert: 1`) 및 `/api/stats` (`unpublished_count: 0, uplink_backlog: 1273, readings_count: 2071`) 정상 응답 (**통과**)
   3. `sim_sensor.py --count 5 --interval 1 --sensor-id env-01 --base 24 --spike-at 5 --spike-value 45` 실행 → `/api/sensors`(`env-01 value=45.0, stale=false`), `/readings`(`count=5, truncated=false`), `/summary?bucket=1m`(`min=24.0, max=45.0, avg=28.2, count=5`), `/api/events?source=sensor&limit=3`(신규 `sensor_alert` 즉시 반영) 확인 (**통과**)
   4. `python3 scripts/show_status.py`에서 `services: ok (ai=active monitor=active recovery=active gateway=active backend=active)` 확인 (**통과**) *(참고: 백엔드 설정은 기본 로컬 전용 `127.0.0.1:8000` 유지; LAN 토큰 인증은 단위 테스트 20번에서 기동 거부·401·200 검증 완료)*
+
+### Day 3 보완 (2026-12-21)
+
+- `deploy/edgesentinel-backend.service`: `RestartPreventExitStatus=2`를 추가해 토큰 미설정 등 설정 오류(종료 코드 2) 시 무한 재시작 대신 `failed` 상태로 멈추도록 수정.
+- `backend/app.py`: `_bearer_auth_middleware`에서 `hmac.compare_digest`를 UTF-8 바이트 비교 + `try/except (TypeError, UnicodeError)`로 감싸 비ASCII `Authorization` 헤더가 500 대신 401을 반환하도록 수정.
+- 단위 테스트: **104/104 통과** (`tests/test_week5_backend.py`에 비ASCII 토큰·스킴 누락·소문자 `bearer` 테스트 추가).
+- 실기기 확인: 서비스 파일 재복사 → `daemon-reload` → `systemctl restart edgesentinel-backend` → `active` 및 `curl -s 127.0.0.1:8000/api/health` 200 확인.
