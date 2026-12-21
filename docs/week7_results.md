@@ -39,3 +39,26 @@
 - **실기기 사람 등장 60초 검증 (`16:08:48 ~ 16:09:50 KST`):**
   - `frames=817 (13.6 fps)`, `avg_infer=59.23ms`, `avg_analytics=0.18ms`, `tracks_created=80`, `Events: created=13, suppressed=962` (모든 이벤트에 `details.track_id`·`first_seen_at` 기록, DB/스냅샷/MQTT 오류 0건)
   - 서비스 재시작 후 `show_status.py` `ai_engine: ok`, `overall=ok` 확인 (**통과**)
+
+## Day 2: 관심 구역(ROI) 진입·체류 이벤트 및 주석 스냅샷 (2026-12-21)
+
+- **변경 요약:**
+  - `analytics/geometry.py`: `anchor_point`(하단 중심), `to_pixels`, `point_in_polygon`(반직선 교차법, 경계 포함), `polygon_self_intersects` 추가(표준 라이브러리 전용)
+  - `analytics/zones.py`: `ZoneConfig`, `ZoneEvent`, `ZoneMonitor`, `load_zones` 구현(`zone_min_frames` 디바운스, `entered_at`=첫 안쪽 프레임 시각, `dwell_sec` 1회 체류 이벤트, 가림 중 상태 유지, 트랙 삭제 시 이탈 처리)
+  - `event_manager/event_manager.py`, `ai_engine/main.py`: `zone_events_to_events()` 추가. **임계값 처리 방식:** 확정 트랙 중 `best_confidence >= threshold_for(class)`를 넘은 트랙만 `ZoneMonitor.update()`에 전달(`filter` 모드에서는 구역 설정 시 경고 로그 1회 후 무시). 구역 평가 시간도 `analytics_ms`에 합산
+  - `ai_engine/overlay.py`, `event_manager/snapshot_manager.py`: `storage.annotate_snapshots: true` 시 `frame.copy()` 위에 구역 2px 윤곽선·이름·대상 트랙 3px 박스(`#track_id class conf`)·기타 확정 트랙 1px 박스를 그려 저장(원본 프레임 불변, 그리기 실패 시 원본 저장 폴백)
+  - `scripts/zone_preview.py`: `--image`/`--camera` 입력에 0.1 격자·눈금·구역·라인을 그려 `data/zone_preview.jpg` 저장(실행 전 `validate_config` 검사, 오류 시 종료 코드 `2`)
+  - `system_monitor/config_check.py`: `analytics.zone_min_frames`(1..30) 및 `analytics.zones`(ID 형식·중복, 꼭짓점 3..32·0..1, 자기 교차 금지, `classes ⊆ events.classes`, `dwell_sec >= 0`, bool 플래그) 검사 추가
+  - `docs/analytics.md`, `docs/mqtt_topics.md`, `README.md` 신규 작성 및 갱신
+- **단위·통합 테스트:**
+  - 명령: `python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py tests/test_week5_backend.py tests/test_week5_integration.py tests/test_week6.py tests/test_week6_integration.py tests/test_week7.py`
+  - 결과: **182/182 통과 (`5.480s`)** *(신규 Day 2 테스트 `test_16`~`test_27` 12건 포함, `analytics.zones` 포함 import 격리 `test_10` 통과)*
+- **Orange Pi 실기기 짧은 검증 (`2026-12-21 16:18:55 ~ 16:20:28 KST`):**
+  1. **구역 좌표 조정 (`zone_preview.py`):** 최근 스냅샷으로 생성한 `data/zone_preview.jpg` 확인 결과 하단(`y=0.65~1.0`)에 책상 키보드가 가려져 중앙 영역에 맞춰 `entrance` 좌표를 `[[0.25, 0.35], [0.65, 0.35], [0.65, 0.78], [0.25, 0.78]]`로 조정
+  2. **사람 구역 진입·25초 체류 시험 (`track_id=41`):**
+     - `16:19:35.703+09:00` `person_detected` (`track_id=41`, `conf=0.76`) — 1건
+     - `16:19:36.149+09:00` `zone_enter` (`zone_id="entrance"`, `track_id=41`, `dwell_sec=0.0`) *(경계 이동으로 `16:19:37.629` 재진입 1회)*
+     - `16:19:57.536+09:00` `zone_dwell` (`zone_id="entrance"`, `track_id=41`, `dwell_sec=20.1`, `conf=0.97`) — 1건
+     - 25초 이상 체류 동안 동일 `track_id=41` 유지, `person_detected`·`zone_dwell` 추가 중복 0건 (**통과**)
+  3. **주석 스냅샷 육안 확인:** `4d5f8074-37c8-4daa-b36e-7db72936fc8e.jpg`에서 노란색 2px `entrance` 다각형, 초록색 3px `#41 person 0.97` 박스, 기타 트랙(`#48`, `#49`, `#50`) 1px 회색 박스 정상 렌더링 확인 (**통과**)
+  4. **서비스 상태:** `show_status.py` `ai_engine: ok`, `overall=ok`, `journalctl -u edgesentinel-ai` 추론 `44.5~63.7ms` 정상 동작 확인 (**통과**)

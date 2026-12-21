@@ -368,3 +368,21 @@
   }
 }
 ```
+
+### 관심 구역(ROI) 이벤트 (`zone_enter`, `zone_dwell`, `zone_exit`) (7주차 Day 2)
+
+- `events.mode: "track"`에서 `analytics.zones`에 정의된 구역에 대해 `zone_enter`, `zone_dwell`, `zone_exit`(선택) 이벤트를 발행합니다(`schema_version: 1` 유지).
+- `details` 예시:
+```json
+{
+  "event_type": "zone_dwell",
+  "class_name": "person",
+  "confidence": 0.97,
+  "details": {
+    "zone_id": "entrance",
+    "zone_name": "출입구",
+    "track_id": 41,
+    "dwell_sec": 20.1
+  }
+}
+```

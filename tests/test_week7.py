@@ -201,7 +201,7 @@ class TestWeek7Day1Tracker(unittest.TestCase):
 
     def test_10_analytics_import_isolation_stdlib_only(self):
         code = (
-            "import sys; import analytics; import analytics.tracker; import analytics.geometry; "
+            "import sys; import analytics; import analytics.tracker; import analytics.geometry; import analytics.zones; "
             "forbidden = [m for m in ('cv2', 'ultralytics', 'paho', 'yaml', 'numpy') if m in sys.modules]; "
             "print(','.join(forbidden)); sys.exit(1 if forbidden else 0)"
         )
@@ -278,6 +278,249 @@ class TestWeek7Day1Tracker(unittest.TestCase):
         bad = copy.deepcopy(base)
         bad["analytics"]["tracker"]["min_hits"] = 0
         self.assertEqual(check_startup_config(bad, logger), 2)
+
+
+
+
+class TestWeek7Day2ZonesAndSnapshots(unittest.TestCase):
+    ROOT = Path(__file__).resolve().parents[1]
+
+    def _zone(self, zid="z1", enter=True, dwell=20.0, exit_ev=False, classes=None):
+        from analytics.zones import ZoneConfig
+
+        return ZoneConfig(
+            id=zid,
+            name="테스트구역",
+            polygon=[(0.0, 0.5), (0.5, 0.5), (0.5, 1.0), (0.0, 1.0)],
+            classes=classes if classes is not None else ["person"],
+            enter_event=enter,
+            dwell_sec=dwell,
+            exit_event=exit_ev,
+        )
+
+    def _track(self, tid=1, cls="person", box=(100, 300, 200, 600), conf=0.85):
+        from analytics.tracker import Track
+
+        return Track(
+            track_id=tid,
+            class_name=cls,
+            bbox=list(box),
+            confidence=conf,
+            best_confidence=conf,
+            first_seen=0.0,
+            last_seen=0.0,
+            hits=3,
+            streak=3,
+            confirmed=True,
+        )
+
+    def test_16_point_in_polygon_inside_outside_boundary_concave(self):
+        from analytics.geometry import point_in_polygon
+
+        # Concave L-shape polygon
+        l_poly = [(0, 0), (10, 0), (10, 4), (4, 4), (4, 10), (0, 10)]
+        self.assertTrue(point_in_polygon((2, 2), l_poly))      # inside
+        self.assertTrue(point_in_polygon((2, 8), l_poly))      # inside vertical arm
+        self.assertFalse(point_in_polygon((8, 8), l_poly))     # outside concave notch
+        self.assertFalse(point_in_polygon((-1, 2), l_poly))    # outside left
+        self.assertTrue(point_in_polygon((0, 5), l_poly))      # on edge -> inside
+        self.assertTrue(point_in_polygon((4, 4), l_poly))      # on concave vertex -> inside
+
+    def test_17_polygon_self_intersects_bowtie_vs_rect(self):
+        from analytics.geometry import polygon_self_intersects
+
+        rect = [(0.1, 0.1), (0.5, 0.1), (0.5, 0.5), (0.1, 0.5)]
+        bowtie = [(0.1, 0.1), (0.5, 0.5), (0.5, 0.1), (0.1, 0.5)]
+        self.assertFalse(polygon_self_intersects(rect))
+        self.assertTrue(polygon_self_intersects(bowtie))
+
+    def test_18_zone_entry_debounce_oscillating_vs_3_consecutive(self):
+        from analytics.zones import ZoneMonitor
+
+        zm = ZoneMonitor([self._zone()], default_classes=["person"], min_frames=3)
+        tr = self._track(box=(100, 300, 200, 600))  # anchor (150, 600) inside [0..500, 500..1000]
+        box_in = [100, 300, 200, 600]
+        box_out = [600, 100, 700, 300]
+
+        # Oscillate in-out-in-out -> 0 enter
+        for i, bx in enumerate([box_in, box_out, box_in, box_out, box_in, box_in, box_out]):
+            tr.bbox = bx
+            self.assertEqual(zm.update([tr], [], (1000, 1000), now=float(i)), [])
+
+        # 3 consecutive inside -> 1 enter
+        got = []
+        for i in range(3):
+            tr.bbox = box_in
+            got.extend(zm.update([tr], [], (1000, 1000), now=10.0 + i))
+        self.assertEqual([e.kind for e in got], ["enter"])
+
+    def test_19_zone_dwell_once_at_20s_no_repeat(self):
+        from analytics.zones import ZoneMonitor
+
+        zm = ZoneMonitor([self._zone(dwell=20.0)], default_classes=["person"], min_frames=3)
+        tr = self._track(box=(100, 300, 200, 600))
+        all_ev = []
+        # Enter starting at t=10.0 (confirmed at t=12.0, entered_at=10.0)
+        for t in range(10, 45):
+            all_ev.extend(zm.update([tr], [], (1000, 1000), now=float(t)))
+        self.assertEqual([e.kind for e in all_ev], ["enter", "dwell"])
+        dwell_ev = all_ev[1]
+        self.assertGreaterEqual(dwell_ev.dwell_sec, 20.0)
+
+    def test_20_zone_exit_and_reenter_with_exit_event(self):
+        from analytics.zones import ZoneMonitor
+
+        zm = ZoneMonitor([self._zone(dwell=0.0, exit_ev=True)], default_classes=["person"], min_frames=3)
+        tr = self._track(box=(100, 300, 200, 600))
+        box_in = [100, 300, 200, 600]
+        box_out = [700, 100, 800, 300]
+
+        evs = []
+        # Enter (t=0,1,2 -> entered_at=0)
+        for t in (0, 1, 2):
+            tr.bbox = box_in
+            evs.extend(zm.update([tr], [], (1000, 1000), now=float(t)))
+        # Exit (t=5,6,7 -> dwell=7.0)
+        for t in (5, 6, 7):
+            tr.bbox = box_out
+            evs.extend(zm.update([tr], [], (1000, 1000), now=float(t)))
+        # Re-enter (t=10,11,12)
+        for t in (10, 11, 12):
+            tr.bbox = box_in
+            evs.extend(zm.update([tr], [], (1000, 1000), now=float(t)))
+
+        self.assertEqual([e.kind for e in evs], ["enter", "exit", "enter"])
+        self.assertEqual(evs[1].dwell_sec, 7.0)
+
+    def test_21_zone_occlusion_keeps_state_removed_triggers_exit(self):
+        from analytics.zones import ZoneMonitor
+
+        zm = ZoneMonitor([self._zone(dwell=0.0, exit_ev=True)], default_classes=["person"], min_frames=3)
+        tr = self._track(box=(100, 300, 200, 600))
+        for t in (0, 1, 2):
+            zm.update([tr], [], (1000, 1000), now=float(t))
+        # Occluded frames: not in tracks, not in removed -> still inside, no exit
+        self.assertEqual(zm.update([], [], (1000, 1000), now=3.0), [])
+        self.assertEqual(tr.meta["zones"]["z1"]["state"], "inside")
+        # Track removed -> exit fired
+        ex = zm.update([], [tr], (1000, 1000), now=5.0)
+        self.assertEqual([e.kind for e in ex], ["exit"])
+        self.assertEqual(ex[0].dwell_sec, 5.0)
+        self.assertEqual(tr.meta["zones"]["z1"]["state"], "outside")
+
+    def test_22_zone_class_filter_ignores_car_in_person_zone(self):
+        from analytics.zones import ZoneMonitor
+
+        zm = ZoneMonitor([self._zone(classes=["person"])], default_classes=["person", "car"], min_frames=1)
+        car = self._track(tid=2, cls="car", box=(100, 300, 200, 600))
+        self.assertEqual(zm.update([car], [], (1000, 1000), now=1.0), [])
+
+    def test_23_track_starting_inside_zone_triggers_enter(self):
+        from analytics.zones import ZoneMonitor
+
+        zm = ZoneMonitor([self._zone()], default_classes=["person"], min_frames=3)
+        tr = self._track(box=(100, 300, 200, 600))
+        got = []
+        for t in (0, 1, 2):
+            got.extend(zm.update([tr], [], (1000, 1000), now=float(t)))
+        self.assertEqual([e.kind for e in got], ["enter"])
+
+    def test_24_zone_events_to_events_schema_and_threshold_filter(self):
+        from analytics.zones import ZoneMonitor
+
+        zm = ZoneMonitor([self._zone(dwell=0.0)], default_classes=["person"], min_frames=1)
+        em = EventManager("cam-01", EventFilter(10.0, 0.3), min_confidence=0.5, classes=["person"], class_thresholds={"person": 0.6})
+        low_tr = self._track(tid=1, cls="person", conf=0.45)
+        ok_tr = self._track(tid=2, cls="person", conf=0.85)
+        eligible = [tr for tr in (low_tr, ok_tr) if tr.best_confidence >= em.threshold_for(tr.class_name)]
+        z_evs = zm.update(eligible, [], (1000, 1000), now=1.0)
+        evs = em.zone_events_to_events(z_evs, 50.0)
+        self.assertEqual(len(evs), 1)
+        ev = evs[0]
+        self.assertEqual(ev.event_type, "zone_enter")
+        self.assertEqual(ev.details, {"zone_id": "z1", "zone_name": "테스트구역", "track_id": 2, "dwell_sec": 0.0})
+
+    def test_25_annotated_snapshot_preserves_original_frame_and_fallbacks_on_error(self):
+        import hashlib
+        import tempfile
+        import cv2
+        import numpy as np
+        from event_manager.snapshot_manager import SnapshotManager
+
+        with tempfile.TemporaryDirectory() as td:
+            sm = SnapshotManager(Path(td), annotate_snapshots=True)
+            frame = np.full((240, 320, 3), 64, dtype=np.uint8)
+            before_hash = hashlib.sha256(frame.tobytes()).hexdigest()
+
+            overlay = {
+                "zones": [self._zone()],
+                "tracks": [self._track(tid=1, box=(20, 30, 100, 200)), self._track(tid=2, box=(150, 40, 220, 210))],
+                "target": {"bbox": [20, 30, 100, 200], "class_name": "person", "confidence": 0.85, "track_id": 1},
+            }
+            rel = sm.save(frame, "ev-ann", "2026-12-21T16:20:00+09:00", overlay=overlay)
+            self.assertIsNotNone(rel)
+            # Original frame must be completely untouched
+            self.assertEqual(hashlib.sha256(frame.tobytes()).hexdigest(), before_hash)
+            saved_img = cv2.imread(str(Path(td) / rel))
+            self.assertIsNotNone(saved_img)
+            self.assertEqual(saved_img.shape[:2], (240, 320))
+
+            # Bad overlay -> falls back to raw frame without failing
+            rel2 = sm.save(frame, "ev-bad-ov", "2026-12-21T16:20:01+09:00", overlay="not-a-dict")
+            self.assertIsNotNone(rel2)
+            self.assertTrue((Path(td) / rel2).is_file())
+
+    def test_26_config_check_zone_validation_errors(self):
+        base = yaml.safe_load((self.ROOT / "config" / "config.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(validate_config(base), [])
+
+        # Self-intersecting polygon
+        c1 = copy.deepcopy(base)
+        c1["analytics"]["zones"][0]["polygon"] = [[0.1, 0.1], [0.5, 0.5], [0.5, 0.1], [0.1, 0.5]]
+        self.assertTrue(any("self-intersect" in e for e in validate_config(c1)))
+
+        # Out-of-range coordinate
+        c2 = copy.deepcopy(base)
+        c2["analytics"]["zones"][0]["polygon"][0] = [1.5, 0.5]
+        self.assertTrue(validate_config(c2))
+
+        # Duplicate zone id
+        c3 = copy.deepcopy(base)
+        c3["analytics"]["zones"].append(dict(c3["analytics"]["zones"][0]))
+        self.assertTrue(any("duplicate" in e for e in validate_config(c3)))
+
+        # Class not in events.classes
+        c4 = copy.deepcopy(base)
+        c4["analytics"]["zones"][0]["classes"] = ["dog"]
+        self.assertTrue(any("subset" in e for e in validate_config(c4)))
+
+        # Negative dwell_sec
+        c5 = copy.deepcopy(base)
+        c5["analytics"]["zones"][0]["dwell_sec"] = -5
+        self.assertTrue(validate_config(c5))
+
+        # Invalid zone_min_frames
+        c6 = copy.deepcopy(base)
+        c6["analytics"]["zone_min_frames"] = 0
+        self.assertTrue(validate_config(c6))
+
+    def test_27_zone_preview_script_image_mode(self):
+        import tempfile
+        import cv2
+        import numpy as np
+
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.jpg"
+            out = Path(td) / "preview.jpg"
+            cv2.imwrite(str(src), np.zeros((360, 640, 3), dtype=np.uint8))
+            proc = subprocess.run(
+                [sys.executable, str(self.ROOT / "scripts" / "zone_preview.py"), "--image", str(src), "--out", str(out)],
+                cwd=str(self.ROOT),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(out.is_file())
 
 
 if __name__ == "__main__":

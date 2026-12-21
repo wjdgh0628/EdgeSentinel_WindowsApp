@@ -148,3 +148,50 @@ class EventManager:
 
         self.created_count += len(events)
         return events
+
+    def zone_events_to_events(
+        self,
+        zone_events: Iterable[object],
+        inference_ms: float,
+        now_dt: Optional[datetime] = None,
+    ) -> List[Event]:
+        ref_dt = now_dt if now_dt is not None else datetime.now(KST)
+        if ref_dt.tzinfo is None:
+            ref_dt = ref_dt.replace(tzinfo=KST)
+        captured_at = ref_dt.astimezone(KST).isoformat(timespec="milliseconds")
+
+        events: List[Event] = []
+        for ze in zone_events:
+            tr = ze.track
+            z = ze.zone
+            ev_type = f"zone_{ze.kind}"
+            event = Event(
+                event_id=str(uuid.uuid4()),
+                event_type=ev_type,
+                class_name=tr.class_name,
+                confidence=float(tr.best_confidence),
+                bbox=list(tr.bbox),
+                camera_id=self.camera_id,
+                captured_at=captured_at,
+                inference_ms=round(float(inference_ms), 2),
+                details={
+                    "zone_id": z.id,
+                    "zone_name": z.name,
+                    "track_id": int(tr.track_id),
+                    "dwell_sec": round(float(ze.dwell_sec), 1),
+                },
+            )
+            logger.info(
+                "Event created %s (%s zone=%s %s %.2f track_id=%d dwell=%.1fs)",
+                event.event_id,
+                ev_type,
+                z.id,
+                tr.class_name,
+                tr.best_confidence,
+                tr.track_id,
+                float(ze.dwell_sec),
+            )
+            events.append(event)
+
+        self.created_count += len(events)
+        return events

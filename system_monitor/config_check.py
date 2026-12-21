@@ -4,9 +4,11 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List
 
+from analytics.geometry import polygon_self_intersects
 from database.sensor_rules import VALID_RULE_OPS, make_rule_key
 
 DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+ZONE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
@@ -151,5 +153,69 @@ def validate_config(cfg: Any) -> List[str]:
     max_missed = tr_cfg.get("max_missed_sec", 1.0)
     if not _is_number(max_missed) or max_missed <= 0:
         errors.append(f"analytics.tracker.max_missed_sec invalid: {max_missed!r} (expected > 0)")
+
+
+    # 8. Analytics zones
+    z_min_frames = an_cfg.get("zone_min_frames", 3)
+    if not (isinstance(z_min_frames, int) and not isinstance(z_min_frames, bool) and 1 <= z_min_frames <= 30):
+        errors.append(f"analytics.zone_min_frames invalid: {z_min_frames!r} (expected integer 1..30)")
+
+    ev_classes = ev_cfg.get("classes")
+    allowed_ev_classes = set(ev_classes) if isinstance(ev_classes, list) else None
+    zones = an_cfg.get("zones")
+    if zones is not None:
+        if not isinstance(zones, list):
+            errors.append("analytics.zones must be a list")
+        else:
+            seen_zids = set()
+            for idx, z in enumerate(zones):
+                prefix = f"analytics.zones[{idx}]"
+                if not isinstance(z, dict):
+                    errors.append(f"{prefix} must be a mapping")
+                    continue
+                zid = z.get("id")
+                if not isinstance(zid, str) or not ZONE_ID_RE.match(zid):
+                    errors.append(f"{prefix}.id invalid: {zid!r} (expected ^[A-Za-z0-9_-]{{1,32}}$)")
+                elif zid in seen_zids:
+                    errors.append(f"{prefix}.id duplicate: {zid!r}")
+                else:
+                    seen_zids.add(zid)
+
+                poly = z.get("polygon")
+                valid_poly = True
+                if not isinstance(poly, list) or not (3 <= len(poly) <= 32):
+                    errors.append(f"{prefix}.polygon must be a list of 3..32 [x, y] points")
+                    valid_poly = False
+                else:
+                    for pi, pt in enumerate(poly):
+                        if (
+                            not isinstance(pt, (list, tuple))
+                            or len(pt) != 2
+                            or not _is_number(pt[0])
+                            or not _is_number(pt[1])
+                            or not (0.0 <= pt[0] <= 1.0)
+                            or not (0.0 <= pt[1] <= 1.0)
+                        ):
+                            errors.append(f"{prefix}.polygon[{pi}] invalid: {pt!r} (expected [0..1, 0..1])")
+                            valid_poly = False
+                if valid_poly and polygon_self_intersects(poly):
+                    errors.append(f"{prefix}.polygon must not self-intersect")
+
+                z_cls = z.get("classes")
+                if z_cls is not None:
+                    if not isinstance(z_cls, list):
+                        errors.append(f"{prefix}.classes must be a list")
+                    elif allowed_ev_classes is not None:
+                        bad_cls = [c for c in z_cls if c not in allowed_ev_classes]
+                        if bad_cls:
+                            errors.append(f"{prefix}.classes {bad_cls!r} must be a subset of events.classes")
+
+                dwell = z.get("dwell_sec", 20)
+                if not _is_number(dwell) or dwell < 0:
+                    errors.append(f"{prefix}.dwell_sec invalid: {dwell!r} (expected >= 0)")
+                if "enter_event" in z and not isinstance(z["enter_event"], bool):
+                    errors.append(f"{prefix}.enter_event must be a boolean")
+                if "exit_event" in z and not isinstance(z["exit_event"], bool):
+                    errors.append(f"{prefix}.exit_event must be a boolean")
 
     return errors

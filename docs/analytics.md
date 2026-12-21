@@ -1,0 +1,74 @@
+# EdgeSentinel 객체 추적 및 관심 구역(ROI) 분석 가이드
+
+## 1. 좌표계 및 판정 기준점
+
+- **정규화 좌표계 (`0.0 ~ 1.0`):**
+  - `config/config.yaml`의 구역(`analytics.zones[].polygon`) 좌표는 프레임 해상도에 독립적인 `[x, y]` 비율(`0.0 ~ 1.0`)로 지정합니다.
+  - `x=0.0`은 왼쪽 끝, `x=1.0`은 오른쪽 끝, `y=0.0`은 위쪽 끝, **`y=1.0`은 아래쪽 끝(`y`는 아래로 증가)**입니다.
+  - 매 프레임 `frame.shape`로 픽셀 좌표로 변환하므로 카메라 해상도가 바뀌어도 설정을 고칠 필요가 없습니다.
+- **판정 기준점 (`anchor_point`):**
+  - 바운딩 박스의 **하단 중심점** `((x1 + x2) / 2, y2)`을 사용합니다(사람 발 위치 기준).
+  - 점-다각형 판정(`point_in_polygon`)은 반직선 교차법(ray casting)이며, 다각형 변·꼭짓점 위는 안쪽으로 취급합니다.
+
+## 2. 객체 추적기 (`analytics/tracker.py`)
+
+- `IouTracker`는 표준 라이브러리만 사용하는 경량 추적기입니다(`cv2`/`numpy`/`ultralytics`/`paho`/`yaml` 미사용).
+- 동일 클래스끼리 IoU 탐욕 매칭(`iou_threshold: 0.3`) 후, 남은 객체는 중심 거리 보조 매칭(`max_center_dist_ratio: 0.5` × 대각선 길이)을 수행합니다.
+- 트랙이 살아 있는 동안(`now - last_seen <= max_missed_sec`) **누적 매칭 수 `hits >= min_hits`(기본 3)**에 도달하면 확정(`confirmed=True`)됩니다.
+- `events.mode: "track"`일 때 확정 객체당 `person_detected`/`vehicle_detected` 1건을 생성하며, `filter` 모드로 되돌리면 기존 `EventFilter`로 동작합니다(`filter` 모드에서는 `analytics.zones`를 경고 로그 1회 후 무시).
+
+## 3. 관심 구역(ROI) 진입·체류·이탈 규칙 (`analytics/zones.py`)
+
+- **임계값 적용 방식:** 확정 트랙 중 `best_confidence >= threshold_for(class)`를 충족한 트랙만 `ZoneMonitor.update()`에 전달합니다.
+- **진입 (`zone_enter`):** 기준점이 구역 안쪽에 `analytics.zone_min_frames`(기본 3) 프레임 연속 위치하면 `inside`로 확정하고 `zone_enter` 1건을 생성합니다(`entered_at`은 확정 시각이 아니라 **처음 안쪽에 들어온 프레임 시각**). 서비스 시작 시 이미 구역 안에 서 있는 트랙도 동일하게 진입으로 처리합니다.
+- **체류 (`zone_dwell`):** `inside` 상태에서 `now - entered_at >= dwell_sec`에 도달하면 트랙·구역당 1회 `zone_dwell`을 생성합니다(`dwell_sec: 0`이면 비활성).
+- **이탈 (`zone_exit`):** 바깥 판정이 `zone_min_frames` 프레임 연속되거나 트랙이 만료 삭제(`removed`)되면 `outside`로 전환합니다. `exit_event: true`일 때만 `zone_exit`(`details.dwell_sec` 포함)을 생성하며, 이탈 후 같은 트랙이 다시 들어오면 `zone_enter`가 다시 1건 생성됩니다.
+- **가림 유지:** 매칭되지 않은(가려진) 프레임에서는 구역 상태를 바꾸지 않으며, `max_missed_sec`를 넘어 트랙이 삭제될 때 비로소 이탈로 처리합니다.
+
+## 4. 설정 예시 (`config/config.yaml`)
+
+```yaml
+events:
+  mode: "track"
+  classes: ["person", "bicycle", "car"]
+
+storage:
+  annotate_snapshots: true
+
+analytics:
+  tracker:
+    iou_threshold: 0.3
+    max_center_dist_ratio: 0.5
+    min_hits: 3
+    max_missed_sec: 1.0
+  zone_min_frames: 3
+  zones:
+    - id: "entrance"
+      name: "출입구"
+      polygon: [[0.25, 0.35], [0.65, 0.35], [0.65, 0.78], [0.25, 0.78]]
+      classes: ["person"]
+      enter_event: true
+      dwell_sec: 20
+      exit_event: false
+```
+
+- `scripts/check_config.py`가 구역 ID 형식·중복, 꼭짓점 3~32개·0~1 범위, 자기 교차 금지, `classes ⊆ events.classes`, `dwell_sec >= 0`, `zone_min_frames` 1~30을 자동 검증합니다.
+
+## 5. 구역 좌표 미리보기 도구 (`scripts/zone_preview.py`)
+
+헤드리스 장비에서 0.1 간격 격자·눈금과 설정된 구역·라인을 겹쳐 그려 좌표를 맞춥니다:
+```bash
+# 권장: 저장된 스냅샷 사용 (AI 서비스 중단 불필요)
+python3 scripts/zone_preview.py --image data/events/2026/12/21/<event_id>.jpg --out data/zone_preview.jpg
+
+# 카메라에서 직접 1장 캡처할 경우 (AI 서비스 중지 필요)
+sudo systemctl stop edgesentinel-ai
+python3 scripts/zone_preview.py --camera --out data/zone_preview.jpg
+sudo systemctl start edgesentinel-ai
+```
+
+## 6. 알려진 한계
+
+- **가림(Occlusion):** 1초(`max_missed_sec`) 넘게 완전히 가려졌다 나타나면 새 `track_id`가 부여되어 `person_detected`/`zone_enter`가 다시 1건 생길 수 있습니다.
+- **원근 효과:** 카메라에서 먼 영역은 화면상 픽셀 높이가 작으므로, 먼 곳의 구역 다각형은 실제 바닥 면적에 맞춰 더 작고 위쪽에 배치해야 합니다.
+- **초근접 촬영:** 사람이 카메라 바로 앞에서 화면 대부분을 채우면 탐지 박스가 불안정해지거나 2개로 쪼개질 수 있습니다. 가능하면 전신(머리~발)이 프레임 안에 들어오는 거리(3m 이상)에 카메라를 설치하는 것이 좋습니다.

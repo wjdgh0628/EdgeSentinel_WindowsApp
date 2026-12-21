@@ -20,6 +20,7 @@ from ai_engine.camera import CameraManager
 from ai_engine.detector import Detection
 from ai_engine.npu_adapter import NpuDetector
 from analytics.tracker import IouTracker
+from analytics.zones import ZoneMonitor, load_zones
 from database.event_repository import EventRepository
 from event_manager.event_filter import EventFilter
 from event_manager.event_manager import EventManager, event_type_for_classes
@@ -245,7 +246,9 @@ def main() -> int:
 
     an_cfg = cfg.get("analytics") if isinstance(cfg.get("analytics"), dict) else {}
     tr_cfg = an_cfg.get("tracker") if isinstance(an_cfg.get("tracker"), dict) else {}
+    zones_cfg = load_zones(an_cfg.get("zones"))
     tracker: Optional[IouTracker] = None
+    zone_monitor: Optional[ZoneMonitor] = None
     if event_mode == "track":
         tracker = IouTracker(
             iou_threshold=float(tr_cfg.get("iou_threshold", 0.3)),
@@ -253,6 +256,14 @@ def main() -> int:
             min_hits=int(tr_cfg.get("min_hits", 3)),
             max_missed_sec=float(tr_cfg.get("max_missed_sec", 1.0)),
         )
+        if zones_cfg:
+            zone_monitor = ZoneMonitor(
+                zones_cfg,
+                default_classes=ev_cfg.get("classes"),
+                min_frames=int(an_cfg.get("zone_min_frames", 3)),
+            )
+    elif zones_cfg:
+        logger.warning("events.mode='filter' ignores %d configured analytics.zones", len(zones_cfg))
 
     events = EventManager(
         cam_cfg.get("id", "cam-01"),
@@ -265,6 +276,7 @@ def main() -> int:
         PROJECT_ROOT,
         st_cfg.get("snapshot_dir", "data/events"),
         st_cfg.get("jpeg_quality", 90),
+        annotate_snapshots=bool(st_cfg.get("annotate_snapshots", True)),
     )
     repo = EventRepository(
         PROJECT_ROOT / st_cfg.get("db_path", "data/edgesentinel.db"),
@@ -369,20 +381,44 @@ def main() -> int:
                     break
                 npu_verified = True
 
+            confirmed_tracks = []
             if tracker is not None:
                 t0_an = time.perf_counter()
                 confirmed_tracks = tracker.update(detections, now=last_frame)
-                total_analytics_ms += (time.perf_counter() - t0_an) * 1000.0
+                removed_tracks = tracker.removed()
                 new_events = events.process_tracks(
                     confirmed_tracks,
                     detector.last_inference_ms,
                     now_mono=last_frame,
                 )
+                if zone_monitor is not None:
+                    eligible_tracks = [
+                        tr for tr in confirmed_tracks if tr.best_confidence >= events.threshold_for(tr.class_name)
+                    ]
+                    z_events = zone_monitor.update(
+                        eligible_tracks,
+                        removed_tracks,
+                        (frame.shape[1], frame.shape[0]),
+                        now=last_frame,
+                    )
+                    if z_events:
+                        new_events.extend(events.zone_events_to_events(z_events, detector.last_inference_ms))
+                total_analytics_ms += (time.perf_counter() - t0_an) * 1000.0
             else:
                 new_events = events.process(detections, detector.last_inference_ms)
 
             for event in new_events:
-                event.snapshot_path = snapshots.save(frame, event.event_id, event.captured_at)
+                ov = {
+                    "zones": zones_cfg,
+                    "tracks": confirmed_tracks,
+                    "target": {
+                        "bbox": event.bbox,
+                        "class_name": event.class_name,
+                        "confidence": event.confidence,
+                        "track_id": (event.details or {}).get("track_id"),
+                    },
+                }
+                event.snapshot_path = snapshots.save(frame, event.event_id, event.captured_at, overlay=ov)
                 if not repo.save(event):
                     spool.add(event)
                 if publisher is not None:
