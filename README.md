@@ -46,7 +46,7 @@ EdgeSentinel/
 ├── deploy/                # edgesentinel-{ai,monitor,recovery,gateway,backend}.service
 ├── config/config.yaml     # 단일 설정 파일
 ├── scripts/               # init_db, inspect_events, collect_calib, verify_npu_detector, verify_mqtt, sim_sensor, show_status
-├── tests/                 # 단위·통합 테스트(138개) + 실기기 통합 테스트(2개)
+├── tests/                 # 단위·통합 테스트(143개) + 실기기 통합 테스트(2개)
 ├── docs/                  # api.md, mqtt_topics.md, model_card.md, week2~5_results.md
 └── requirements.txt
 ```
@@ -133,7 +133,7 @@ ssh -L 8000:127.0.0.1:8000 orangepi@<ORANGEPI_IP>
 ## 4. 테스트 실행
 
 ```bash
-# 단위·통합 테스트 (Mock 기반 — 138/138 통과)
+# 단위·통합 테스트 (Mock 기반 — 143/143 통과)
 python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py tests/test_week5_backend.py tests/test_week5_integration.py tests/test_week6.py -v
 
 # 실기기 통합 테스트 (서비스 중지 상태에서 실행)
@@ -142,7 +142,7 @@ python3 -m unittest tests/test_hardware_integration.py -v
 
 ## 5. 상세 문서
 
-- Read-Only REST API 명세: [docs/api.md](docs/api.md)
+- Read-Only REST API 명세: [docs/api.md · [네트워크/센서 보안](docs/security.md)](docs/api.md)
 - MQTT 토픽 및 JSON 스키마: [docs/mqtt_topics.md](docs/mqtt_topics.md)
 - YOLO26n 모델 카드 및 양자화 비교: [docs/model_card.md](docs/model_card.md)
 - 2주차 실측 결과 (30분 연속 실행 포함): [docs/week2_results.md](docs/week2_results.md)

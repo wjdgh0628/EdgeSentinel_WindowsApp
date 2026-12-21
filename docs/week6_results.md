@@ -56,3 +56,27 @@
   4. `show_status.py`: `storage` `disk=31.9% db=2.1MB unpub=0 spool=0`, `uplink` `enabled=False backlog=392 expired=0` (`uplink_backlog_expired` 경고 미발생), `/api/stats` `uplink_backlog=392`, `uplink_expired=0` 일치 (**통과**)
   5. `logs/edgesentinel.log`(`979,903` bytes): `RotatingFileHandler` 교체·재시작 후 정상 로그 기록 지속 확인 (**통과**)
   6. 종료 후 상태: `events` **2,759건**(30일 이내 보존 + 신규 3건), `data/edgesentinel.db` `2,170,880` bytes (`2.1 MB`, WAL `0` bytes)
+
+## Day 3: LAN 센서 보안 (Mosquitto 리스너·비밀번호·ACL) (2026-12-21)
+
+- **장비 사전 확인:**
+  - `mosquitto` 버전: **2.0.11** (`per_listener_settings true` 지원)
+  - `/etc/mosquitto/conf.d/`: 기존 `.conf` 없음 (`README`만 존재), `/etc/mosquitto/mosquitto.conf`에 `include_dir /etc/mosquitto/conf.d` 포함 → 충돌 없이 `edgesentinel.conf` 배치 가능
+  - 변경 전 리스너: `127.0.0.1:1883`, `[::1]:1883`
+- **변경 요약:**
+  - `deploy/mosquitto/edgesentinel.conf`: `per_listener_settings true`, 전역 `max_inflight_messages 20`, `max_queued_messages 1000`, `127.0.0.1:1883` 익명(로컬 서비스 유지), `0.0.0.0:1885` 비밀번호+ACL 리스너 정의
+  - `deploy/mosquitto/edgesentinel.acl`: `pattern write edgesentinel/sensor/%u/data` (쓰기 전용, `read`/`readwrite` 미허용)
+  - `scripts/sensor_user.sh`: `add`/`del`/`list`/`validate` 서브커맨드, 게이트웨이 규칙(`^[A-Za-z0-9_-]{1,32}$`) 검증, `640 root:mosquitto` 권한 유지, `systemctl reload mosquitto`
+  - `scripts/sim_sensor.py`, `iot_gateway/mqtt_client.py`: `--username`, `--password-env`(기본 `EDGESENTINEL_SENSOR_PASSWORD`, 환경변수 전용), 접속 거부 사유(`rc=5` 등) 출력 및 종료 코드 1 반환
+  - `.gitignore`: `*.passwd` 추가
+  - `docs/security.md`, `README.md`: 포트 표, ACL+`sensor_id_mismatch` 이중 보호, 센서 추가 절차, 비밀 파일 권한, ufw 예시, TLS 한계 문서화
+- **단위·통합 테스트:**
+  - 명령: `python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py tests/test_week5_backend.py tests/test_week5_integration.py tests/test_week6.py`
+  - 결과: **143/143 통과** *(신규 Day 3 테스트 `test_27`~`test_31` 5건 포함)*
+- **Orange Pi + LAN PC 실기기 짧은 검증 (`2026-12-21 15:00:16 ~ 15:00:35 KST`):**
+  1. 설정 설치 및 `env-lan-01` 생성(`/etc/mosquitto/edgesentinel.passwd` 권한 `-rw-r----- root mosquitto`), `systemctl restart mosquitto` 후 `ss -ltnp`에서 `127.0.0.1:1883` 및 `0.0.0.0:1885`/`*:1885` 리스너 확인 (**통과**)
+  2. 로컬 서비스 영향 없음: `edgesentinel-gateway` 3초 내 `127.0.0.1:1883` 자동 재접속 확인, `show_status.py`에서 `mqtt: ok`, `overall=ok` 확인 (**통과**)
+  3. 익명 발행(`mosquitto_pub -h 10.1.204.165 -p 1885`) 및 오답 비밀번호 → `Connection Refused: not authorised (rc=5)` 거부 (**통과**)
+  4. 외부 LAN PC에서 `10.1.204.165:1883` 접속 불가(타임아웃), `10.1.204.165:1885` TCP 연결 후 익명 `CONNECT` → `CONNACK rc=5` 거부 (**통과**)
+  5. 정상 계정 `sim_sensor.py --host 10.1.204.165 --port 1885 --username env-lan-01 --count 3` → `/api/sensors`에 `env-lan-01` 노출 및 `sensor_readings` **3건** 저장 확인 (**통과**)
+  6. 정상 계정 `env-lan-01`로 타 센서 토픽(`edgesentinel/sensor/env-01/data`) 2건 발행 → ACL 차단으로 `env-01` `sensor_readings` 건수 불변(`39` → `39`) 확인 (**통과**)

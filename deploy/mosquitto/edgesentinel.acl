@@ -1,0 +1,2 @@
+# 사용자명 = sensor_id. 각 센서는 자기 토픽에만 쓸 수 있고 구독은 못 함.
+pattern write edgesentinel/sensor/%u/data

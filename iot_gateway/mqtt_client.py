@@ -48,6 +48,7 @@ class MqttClient:
         self.qos = int(qos)
 
         self._connected_event = threading.Event()
+        self.last_connect_rc = None
         self._subscribed_event = threading.Event()
         self._loop_started = False
         self._last_attempt_ts = 0.0
@@ -79,6 +80,7 @@ class MqttClient:
             )
 
     def _on_connect(self, client, userdata, flags, rc) -> None:
+        self.last_connect_rc = rc
         if rc == 0:
             self._connected_event.set()
             logger.info("Connected to MQTT broker %s:%s", self.host, self.port)

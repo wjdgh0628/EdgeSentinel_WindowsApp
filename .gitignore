@@ -12,3 +12,4 @@ data/
 *.onnx
 *.dxnn
 .DS_Store
+*.passwd

@@ -676,5 +676,105 @@ class TestWeek6Day2Lifecycle(unittest.TestCase):
         self.assertEqual(self.db_path.read_bytes(), before_bytes)
 
 
+
+
+class TestWeek6Day3LanSensorSecurity(unittest.TestCase):
+    ROOT = Path(__file__).resolve().parents[1]
+
+    def _parse_mosquitto_conf(self, conf_path: Path):
+        global_opts = {}
+        listeners = {}
+        cur_listener = None
+        for raw in conf_path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split()
+            key = parts[0]
+            val = " ".join(parts[1:])
+            if key == "listener":
+                cur_listener = parts[1]
+                listeners[cur_listener] = {"bind": parts[2] if len(parts) > 2 else None, "opts": {}}
+            elif cur_listener is None:
+                global_opts[key] = val
+            else:
+                listeners[cur_listener]["opts"][key] = val
+        return global_opts, listeners
+
+    def test_27_mosquitto_conf_listeners_and_auth(self):
+        conf = self.ROOT / "deploy" / "mosquitto" / "edgesentinel.conf"
+        self.assertTrue(conf.is_file())
+        global_opts, listeners = self._parse_mosquitto_conf(conf)
+        self.assertEqual(global_opts.get("per_listener_settings"), "true")
+        self.assertIn("1883", listeners)
+        self.assertEqual(listeners["1883"]["bind"], "127.0.0.1")
+        self.assertEqual(listeners["1883"]["opts"].get("allow_anonymous"), "true")
+        self.assertIn("1885", listeners)
+        self.assertEqual(listeners["1885"]["opts"].get("allow_anonymous"), "false")
+        self.assertTrue(listeners["1885"]["opts"].get("password_file"))
+        self.assertTrue(listeners["1885"]["opts"].get("acl_file"))
+
+    def test_28_mosquitto_acl_write_only_pattern(self):
+        acl = self.ROOT / "deploy" / "mosquitto" / "edgesentinel.acl"
+        self.assertTrue(acl.is_file())
+        rules = [
+            line.strip()
+            for line in acl.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        self.assertEqual(rules, ["pattern write edgesentinel/sensor/%u/data"])
+        for r in rules:
+            tokens = r.split()
+            self.assertNotIn("read", tokens)
+            self.assertNotIn("readwrite", tokens)
+
+    def test_29_acl_pattern_matches_gateway_sensor_topic(self):
+        import yaml
+
+        cfg = yaml.safe_load((self.ROOT / "config" / "config.yaml").read_text(encoding="utf-8"))
+        gw_topic = cfg["sensors"]["topic"]
+        acl_lines = [
+            line.strip()
+            for line in (self.ROOT / "deploy" / "mosquitto" / "edgesentinel.acl").read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        acl_topic = acl_lines[0].split()[2]
+        self.assertEqual(acl_topic.replace("%u", "+"), gw_topic)
+
+    def test_30_sensor_user_script_syntax_and_id_validation(self):
+        import subprocess
+
+        script = str(self.ROOT / "scripts" / "sensor_user.sh")
+        chk = subprocess.run(["bash", "-n", script], capture_output=True, text=True)
+        self.assertEqual(chk.returncode, 0, chk.stderr)
+
+        ok = subprocess.run(["bash", script, "validate", "env-01"], capture_output=True, text=True)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+
+        for bad_id in ("a/b", "a+b", "#", "a.b", "a" * 33, ""):
+            res = subprocess.run(["bash", script, "validate", bad_id], capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0, f"Expected rejection for sensor_id={bad_id!r}")
+
+    def test_31_sim_sensor_username_and_env_password(self):
+        from scripts.sim_sensor import parse_args, resolve_password
+
+        args = parse_args(["--host", "10.1.204.165", "--port", "1885", "--username", "env-lan-01"])
+        self.assertEqual(args.sensor_id, "env-lan-01")
+        self.assertEqual(args.username, "env-lan-01")
+        self.assertEqual(args.password_env, "EDGESENTINEL_SENSOR_PASSWORD")
+        self.assertEqual(
+            resolve_password(args, env={"EDGESENTINEL_SENSOR_PASSWORD": "secret-pw"}),
+            "secret-pw",
+        )
+        # Explicit --sensor-id overrides default from --username
+        args2 = parse_args(["--username", "env-lan-01", "--sensor-id", "env-other", "--password-env", "MY_PW"])
+        self.assertEqual(args2.sensor_id, "env-other")
+        self.assertEqual(resolve_password(args2, env={"MY_PW": "pw2"}), "pw2")
+        # Default without --username keeps env-01
+        args3 = parse_args([])
+        self.assertEqual(args3.sensor_id, "env-01")
+        self.assertIsNone(resolve_password(args3, env={"EDGESENTINEL_SENSOR_PASSWORD": "ignored"}))
+
+
 if __name__ == "__main__":
     unittest.main()

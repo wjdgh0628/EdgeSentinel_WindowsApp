@@ -1,9 +1,11 @@
 import argparse
 import json
+import os
 import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Mapping, Optional, Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -16,12 +18,22 @@ DEFAULT_UNITS = {
     "humidity": "%",
 }
 
+CONNACK_REASONS = {
+    1: "Unacceptable protocol version",
+    2: "Identifier rejected",
+    3: "Server unavailable",
+    4: "Bad user name or password",
+    5: "Not authorized",
+}
 
-def parse_args() -> argparse.Namespace:
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="EdgeSentinel MQTT Sensor Simulator")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=1883)
-    p.add_argument("--sensor-id", default="env-01")
+    p.add_argument("--sensor-id", default=None)
+    p.add_argument("--username", default=None)
+    p.add_argument("--password-env", default="EDGESENTINEL_SENSOR_PASSWORD")
     p.add_argument("--type", dest="sensor_type", default="temperature")
     p.add_argument("--interval", type=float, default=2.0)
     p.add_argument("--count", type=int, default=20)
@@ -31,8 +43,18 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--spike-count", type=int, default=0)
     p.add_argument("--bad-every", type=int, default=0)
     p.add_argument("--skew-sec", type=float, default=0.0)
-    return p.parse_args()
+    args = p.parse_args(argv)
+    if args.sensor_id is None:
+        args.sensor_id = args.username if args.username else "env-01"
+    return args
 
+
+def resolve_password(args: argparse.Namespace, env: Mapping[str, str] = os.environ) -> Optional[str]:
+    if not args.username:
+        return None
+    if not args.password_env:
+        return None
+    return env.get(args.password_env)
 
 
 def _wait_pub(info, timeout: float = 2.0) -> None:
@@ -43,14 +65,31 @@ def _wait_pub(info, timeout: float = 2.0) -> None:
         time.sleep(0.02)
 
 
-def main() -> int:
-    args = parse_args()
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = parse_args(argv)
     topic = f"edgesentinel/sensor/{args.sensor_id}/data"
     unit = DEFAULT_UNITS.get(args.sensor_type, "C")
+    password = resolve_password(args)
 
-    client = MqttClient(host=args.host, port=args.port, client_id=f"sim-sensor-{args.sensor_id}", qos=1)
+    client = MqttClient(
+        host=args.host,
+        port=args.port,
+        client_id=f"sim-sensor-{args.sensor_id}",
+        username=args.username,
+        password=password,
+        qos=1,
+    )
     if not client.connect(timeout=5.0, blocking=False):
-        print(f"Failed to connect to MQTT broker {args.host}:{args.port}", file=sys.stderr)
+        rc = getattr(client, "last_connect_rc", None)
+        if rc is not None and rc != 0:
+            reason = CONNACK_REASONS.get(rc, "Unknown error")
+            print(
+                f"MQTT connection refused by {args.host}:{args.port} (rc={rc}: {reason})",
+                file=sys.stderr,
+            )
+        else:
+            print(f"Failed to connect to MQTT broker {args.host}:{args.port}", file=sys.stderr)
+        client.close()
         return 1
 
     sent_good = 0
@@ -88,7 +127,11 @@ def main() -> int:
                 _wait_pub(info)
                 sent_bad += 1
             else:
-                in_spike = args.spike_at > 0 and i >= args.spike_at and (args.spike_count <= 0 or i < args.spike_at + args.spike_count)
+                in_spike = (
+                    args.spike_at > 0
+                    and i >= args.spike_at
+                    and (args.spike_count <= 0 or i < args.spike_at + args.spike_count)
+                )
                 val = args.spike_value if in_spike else args.base
                 payload = {
                     "schema_version": 1,
@@ -107,7 +150,10 @@ def main() -> int:
     finally:
         client.close()
 
-    print(f"sim_sensor done: topic={topic} total={sent_good + sent_bad} good={sent_good} bad={sent_bad}")
+    print(
+        f"sim_sensor done: topic={topic} total={sent_good + sent_bad} good={sent_good} bad={sent_bad} "
+        "(note: PUBACK confirms broker receipt only; ACL-denied publishes are silently dropped)"
+    )
     return 0
 
 
