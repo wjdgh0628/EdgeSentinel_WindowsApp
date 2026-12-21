@@ -15,6 +15,7 @@ TOPICS: Dict[str, str] = {
     "health": "edgesentinel/system/health",
     "recovery": "edgesentinel/system/recovery",
     "gateway_status": "edgesentinel/gateway/status",
+    "system_status": "edgesentinel/system/status",
 }
 
 

@@ -27,6 +27,7 @@ from system_monitor.diagnostics import (
 from system_monitor.health import evaluate, read_heartbeat
 from system_monitor.metrics import collect, read_cpu_times
 from system_monitor.retention import cleanup_snapshots
+from system_monitor.system_status import ServiceChecker, build_system_status, read_json_file
 
 KST = timezone(timedelta(hours=9))
 SHM_DIR = Path("/dev/shm/edgesentinel")
@@ -34,6 +35,8 @@ HEARTBEAT_PATH = SHM_DIR / "heartbeat.json"
 HEALTH_SHM_PATH = SHM_DIR / "health.json"
 GATEWAY_SHM_PATH = SHM_DIR / "gateway_status.json"
 SENSORS_SHM_PATH = SHM_DIR / "sensors.json"
+UPLINK_SHM_PATH = SHM_DIR / "uplink.json"
+SYSTEM_STATUS_SHM_PATH = SHM_DIR / "system_status.json"
 
 
 def load_monitor_config(config_path: Path) -> Dict[str, Any]:
@@ -51,6 +54,7 @@ def main() -> None:
     npu_cli_interval = float(cfg.get("monitor", {}).get("npu_cli_interval_sec", DEFAULT_NPU_CLI_INTERVAL_SEC))
     sensor_retention_days = int(cfg.get("sensors", {}).get("retention_days", 30))
     sensor_stale_sec = float(cfg.get("sensors", {}).get("stale_sec", 60.0))
+    device_id = str(cfg.get("device_id", "orangepi-01"))
 
     st_cfg = cfg.get("storage", {})
     repo = EventRepository(
@@ -67,6 +71,7 @@ def main() -> None:
         will=(TOPICS["gateway_status"], GATEWAY_WILL_PAYLOAD),
     )
     npu_checker = NpuChecker(cli_interval_sec=npu_cli_interval)
+    service_checker = ServiceChecker(interval_sec=30.0)
     prev = read_cpu_times()
     next_cleanup = 0.0
     prev_mqtt_status = None
@@ -112,15 +117,31 @@ def main() -> None:
         }
         gw_payload = build_gateway_status(repo, spool_dir, gw_mqtt.is_connected, stamp)
 
+        system_status_payload = build_system_status(
+            sources={
+                "health": health_payload,
+                "gateway_status": gw_payload,
+                "uplink": read_json_file(UPLINK_SHM_PATH),
+                "sensors": read_json_file(SENSORS_SHM_PATH),
+            },
+            services=service_checker.check(),
+            now_dt=datetime.now(KST),
+            device_id=device_id,
+            stale_sec=30.0,
+            sensors_stale_sec=sensor_stale_sec + 30.0,
+        )
+
         try:
             write_json_atomic(HEALTH_SHM_PATH, health_payload)
             write_json_atomic(GATEWAY_SHM_PATH, gw_payload)
+            write_json_atomic(SYSTEM_STATUS_SHM_PATH, system_status_payload)
         except OSError as exc:
             logging.warning("Failed to write /dev/shm status files: %s", exc)
 
         if mqtt.is_connected:
             mqtt.publish_json(TOPICS["metrics"], {"timestamp": stamp, **metrics}, qos=0)
             mqtt.publish_json(TOPICS["health"], health_payload, retain=True)
+            mqtt.publish_json(TOPICS["system_status"], system_status_payload, qos=1, retain=True)
         if gw_mqtt.is_connected:
             gw_mqtt.publish_json(TOPICS["gateway_status"], gw_payload, qos=1, retain=True)
 

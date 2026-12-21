@@ -37,13 +37,13 @@ EdgeSentinel/
 ├── ai_engine/             # camera.py, detector.py, npu_adapter.py, main.py
 ├── event_manager/         # event_filter.py, event_manager.py, snapshot_manager.py, publisher.py, spool.py
 ├── database/              # models.py, db.py, event_repository.py
-├── system_monitor/        # metrics.py, health.py, diagnostics.py, retention.py, main.py
+├── system_monitor/        # metrics.py, health.py, diagnostics.py, retention.py, system_status.py, main.py
 ├── recovery_manager/      # policy.py, main.py
 ├── iot_gateway/           # mqtt_client.py, shm.py, status.py, uplink.py, sensors.py, main.py
 ├── deploy/                # edgesentinel-{ai,monitor,recovery,gateway}.service
 ├── config/config.yaml     # 단일 설정 파일
-├── scripts/               # init_db, inspect_events, collect_calib, verify_npu_detector, verify_mqtt, sim_sensor
-├── tests/                 # 단위 테스트(71개) + 실기기 통합 테스트(2개)
+├── scripts/               # init_db, inspect_events, collect_calib, verify_npu_detector, verify_mqtt, sim_sensor, show_status
+├── tests/                 # 단위 테스트(80개) + 실기기 통합 테스트(2개)
 ├── docs/                  # mqtt_topics.md, model_card.md, week2_results.md, week3_results.md, week4_results.md
 └── requirements.txt
 ```
@@ -59,6 +59,10 @@ sudo systemctl enable --now edgesentinel-ai edgesentinel-monitor edgesentinel-re
 # 상태 및 로그 확인
 systemctl status edgesentinel-ai edgesentinel-monitor edgesentinel-recovery edgesentinel-gateway
 journalctl -u edgesentinel-ai -f
+
+# 통합 시스템 상태 확인 (브로커/모니터 무관하게 /dev/shm에서 직접 합산)
+python3 scripts/show_status.py
+python3 scripts/show_status.py --json
 
 # 시스템 지표·상태·복구 이벤트 구독
 mosquitto_sub -h 127.0.0.1 -t 'edgesentinel/system/#' -v
@@ -100,8 +104,8 @@ python3 scripts/sim_sensor.py --count 9 --interval 1 --sensor-id env-02 --bad-ev
 ## 4. 테스트 실행
 
 ```bash
-# 단위 테스트 (Mock 기반 — 71/71 통과)
-python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py -v
+# 단위 테스트 (Mock 기반 — 80/80 통과)
+python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py -v
 
 # 실기기 통합 테스트 (서비스 중지 상태에서 실행)
 python3 -m unittest tests/test_hardware_integration.py -v
@@ -114,3 +118,4 @@ python3 -m unittest tests/test_hardware_integration.py -v
 - 2주차 실측 결과 (30분 연속 실행 포함): [docs/week2_results.md](docs/week2_results.md)
 - 3주차 실측 및 장애 복구 결과: [docs/week3_results.md](docs/week3_results.md)
 - 4주차 진행 및 검증 결과: [docs/week4_results.md](docs/week4_results.md)
+- 5주차 통합 운영 및 검증 결과: [docs/week5_results.md](docs/week5_results.md)

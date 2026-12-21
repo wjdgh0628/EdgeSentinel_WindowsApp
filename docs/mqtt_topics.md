@@ -233,3 +233,43 @@
 
 ### `gateway_stale` 상태
 - `system_monitor`가 `/dev/shm/edgesentinel/sensors.json`의 `timestamp`를 확인해 `stale_sec + 30초`(기본 90초) 이상 갱신되지 않았으면 `components.sensors`를 `{"status": "gateway_stale"}`로 발행합니다. (전체 `status`는 기존처럼 변경하지 않음)
+
+## 9. 통합 시스템 상태 JSON (`edgesentinel/system/status`, QoS 1, retain=true)
+
+`system_monitor`가 5초마다 `/dev/shm/edgesentinel/`의 상태 원본(`health`, `gateway_status`, `uplink`, `sensors`)과 30초 캐시된 systemd 서비스 상태를 하나의 JSON으로 합쳐 `/dev/shm/edgesentinel/system_status.json`에 원자적으로 기록하고, 로컬 브로커 연결 시 `edgesentinel/system/status`(QoS 1, retain)로 발행합니다. 기존 `edgesentinel/system/health`와 `edgesentinel/gateway/status`는 하위 호환을 위해 그대로 유지합니다.
+
+### 페이로드 예시
+
+```json
+{
+  "schema_version": 1,
+  "device_id": "orangepi-01",
+  "timestamp": "2026-12-21T11:21:10+09:00",
+  "overall": "ok",
+  "warnings": ["sensors_stale"],
+  "components": {
+    "ai_engine": {"status": "ok", "instance_id": "9679b8f17454"},
+    "npu": {"status": "ok", "device_present": true, "cli_ok": true, "detail": "DX-M1 ready"},
+    "camera": {"status": "ok", "device": "/dev/video0", "present": true, "frames_fresh": true},
+    "mqtt": {"status": "ok", "broker_connected": true},
+    "uplink": {"status": "disabled", "enabled": false, "connected": false, "backlog": 0, "last_uplinked_at": null, "inflight": 0},
+    "sensors": {"status": "stale", "count": 1, "stale": ["env-01"], "items": {}, "stats": {}},
+    "storage": {"status": "ok", "disk_percent": 30.8, "unpublished_count": 0, "spool_count": 0, "last_published_at": "2026-12-21T11:21:05+09:00"},
+    "services": {"status": "ok", "units": {"edgesentinel-ai": "active", "edgesentinel-monitor": "active", "edgesentinel-recovery": "active", "edgesentinel-gateway": "active", "edgesentinel-backend": "inactive"}}
+  },
+  "sources": {
+    "health": {"age_sec": 0.6, "stale": false, "missing": false},
+    "gateway_status": {"age_sec": 0.6, "stale": false, "missing": false},
+    "uplink": {"age_sec": 2.6, "stale": false, "missing": false},
+    "sensors": {"age_sec": 0.6, "stale": false, "missing": false}
+  }
+}
+```
+
+### 상태 문자열 및 집계 규칙
+- **허용 상태 집합:** `ok`, `degraded`, `stalled`, `starting`, `unknown`, `connected`, `disconnected`, `disabled`, `stale`, `none`
+- **원본 누락·stale:** 원본 파일이 없거나 `stale`(기본 30초, `sensors`는 `sensors.stale_sec + 30`초)이면 해당 컴포넌트는 `{"status": "unknown", "reason": "source_missing|source_stale"}`로 표시됩니다.
+- **`overall`:** `health.status`를 그대로 따릅니다. `health.json`이 없거나 stale이면 `"unknown"`입니다.
+- **`warnings` 전용 항목 (`overall` 불변):** `uplink_disconnected`, `uplink_backlog_high`(≥100), `sensors_stale`, `sensor_inbox_backlog`, `sensor_db_failed`, `sensor_queue_dropped`, `spool_pending`, `source_stale:<name>`, `service_inactive:<unit>` (`edgesentinel-backend`는 선택 서비스로 경고 제외).
+- **센서 상태:** `health.components.sensors` 대신 `sensors.json` 원본에서 직접 계산(`ok` / `stale` / `none` / `unknown`).
+- **브로커 장애 시 확인:** 로컬 MQTT 브로커가 죽어 있어도 `/dev/shm/edgesentinel/system_status.json`과 `python3 scripts/show_status.py`로 최신 통합 상태를 확인할 수 있습니다.
