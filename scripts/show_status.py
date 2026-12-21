@@ -42,7 +42,7 @@ def _summary_line(name: str, comp: dict) -> str:
     if name == "mqtt":
         return f"broker_connected={comp.get('broker_connected')}"
     if name == "uplink":
-        return f"enabled={comp.get('enabled')} backlog={comp.get('backlog')} inflight={comp.get('inflight')}"
+        return f"enabled={comp.get('enabled')} backlog={comp.get('backlog')} expired={comp.get('expired')} inflight={comp.get('inflight')}"
     if name == "sensors":
         stats = comp.get("stats") or {}
         return (
@@ -51,8 +51,8 @@ def _summary_line(name: str, comp: dict) -> str:
         )
     if name == "storage":
         return (
-            f"disk={comp.get('disk_percent')}% unpub={comp.get('unpublished_count')} "
-            f"spool={comp.get('spool_count')}"
+            f"disk={comp.get('disk_percent')}% db={comp.get('db_size_mb')}MB "
+            f"unpub={comp.get('unpublished_count')} spool={comp.get('spool_count')}"
         )
     if name == "services":
         units = comp.get("units") or {}

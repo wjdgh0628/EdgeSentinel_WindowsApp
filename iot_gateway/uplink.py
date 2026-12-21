@@ -1,6 +1,9 @@
 import logging
+from datetime import datetime, timedelta, timezone
 import time
-from typing import Any, Callable, Dict, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
+
+KST = timezone(timedelta(hours=9))
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +22,8 @@ class UplinkBridge:
         ack_timeout_sec: float = 30.0,
         clock: Callable[[], float] = time.monotonic,
         max_acked_unmarked: int = 1000,
+        max_backlog_age_hours: float = 0.0,
+        wall_clock: Optional[Callable[[], datetime]] = None,
     ) -> None:
         self.mqtt = mqtt_client
         self.repo = repository
@@ -29,6 +34,8 @@ class UplinkBridge:
         self.ack_timeout_sec = float(ack_timeout_sec)
         self._clock = clock
         self.max_acked_unmarked = int(max_acked_unmarked)
+        self.max_backlog_age_hours = float(max_backlog_age_hours)
+        self._wall_clock: Callable[[], datetime] = wall_clock or (lambda: datetime.now(KST))
 
         self._pending: Dict[str, Tuple[Any, float]] = {}
         self._acked_unmarked: Dict[str, None] = {}
@@ -40,6 +47,14 @@ class UplinkBridge:
         self.confirmed_count = 0
         self.timeout_count = 0
         self.failed_count = 0
+
+    def _min_captured_at(self) -> Optional[str]:
+        if self.max_backlog_age_hours <= 0:
+            return None
+        now_dt = self._wall_clock()
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=KST)
+        return (now_dt.astimezone(KST) - timedelta(hours=self.max_backlog_age_hours)).isoformat(timespec="milliseconds")
 
     def _refill_tokens(self, now: float) -> None:
         if self.max_per_sec <= 0:
@@ -94,7 +109,7 @@ class UplinkBridge:
 
         now = self._clock()
         self._refill_tokens(now)
-        for event in self.repo.pending_uplink(self.batch_size):
+        for event in self.repo.pending_uplink(self.batch_size, min_captured_at=self._min_captured_at()):
             if event.event_id in self._pending or event.event_id in self._acked_unmarked:
                 continue
             if self.max_per_sec > 0 and self._tokens < 1.0:
@@ -109,11 +124,12 @@ class UplinkBridge:
                 self._tokens -= 1.0
 
     def status(self) -> Dict[str, Any]:
-        stats = self.repo.uplink_stats()
+        stats = self.repo.uplink_stats(min_captured_at=self._min_captured_at())
         return {
             "uplink_enabled": True,
             "uplink_connected": bool(self.mqtt.is_connected),
             "uplink_backlog": stats["uplink_backlog"],
+            "expired": stats["uplink_expired"],
             "last_uplinked_at": stats["last_uplinked_at"],
             "inflight": len(self._pending),
         }

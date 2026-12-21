@@ -417,5 +417,264 @@ class TestWeek6Day1StatefulAlerts(unittest.TestCase):
         self.assertEqual(c40.get("/api/sensors").json()["items"][0]["alert_state"]["state"], "alert")
 
 
+
+
+class TestWeek6Day2Lifecycle(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.db_path = self.root / "data" / "edgesentinel.db"
+        self.repo = EventRepository(self.db_path)
+        self.now_dt = datetime(2026, 12, 21, 14, 0, 0, tzinfo=KST)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _make_event(
+        self,
+        eid: str,
+        captured_at: str,
+        source: str = "camera",
+        snapshot_path: str = None,
+        published: bool = True,
+        uplinked: bool = False,
+    ) -> Event:
+        ev = Event(
+            event_id=eid,
+            event_type="person_detected" if source == "camera" else "sensor_alert",
+            class_name="person" if source == "camera" else "temperature",
+            confidence=0.9 if source == "camera" else 1.0,
+            bbox=[0, 0, 10, 10] if source == "camera" else [],
+            camera_id="cam-01" if source == "camera" else "env-01",
+            captured_at=captured_at,
+            inference_ms=50.0 if source == "camera" else None,
+            snapshot_path=snapshot_path,
+            source=source,
+        )
+        self.assertTrue(self.repo.save(ev))
+        if published:
+            self.repo.mark_published(eid)
+        if uplinked:
+            self.repo.mark_uplinked(eid)
+        return ev
+
+    def test_17_retention_boundary_exact_cutoff_kept_1ms_before_deleted(self):
+        cutoff = "2026-11-21T14:00:00.000+09:00"
+        self._make_event("ev-old", "2026-11-21T13:59:59.999+09:00")
+        self._make_event("ev-eq", cutoff)
+        self._make_event("ev-new", "2026-11-21T14:00:00.001+09:00")
+
+        res = self.repo.delete_events_before(cutoff)
+        self.assertEqual(res["deleted"], 1)
+        remaining = {e.event_id for e in self.repo.recent(limit=10)}
+        self.assertEqual(remaining, {"ev-eq", "ev-new"})
+
+    def test_18_retention_batch_loop_deletes_all(self):
+        cutoff = "2026-11-21T14:00:00.000+09:00"
+        for i in range(10):
+            ts = f"2026-11-01T10:00:{i:02d}.000+09:00"
+            self._make_event(f"ev-{i}", ts)
+
+        res = self.repo.delete_events_before(cutoff, batch=3)
+        self.assertEqual(res["deleted"], 10)
+        self.assertEqual(res["deleted_unforwarded"], 10)
+        self.assertEqual(len(self.repo.recent(limit=20)), 0)
+
+    def test_19_open_alert_event_protected_from_retention(self):
+        cfg = {
+            "stale_sec": 60,
+            "allowed_types": {"temperature": {"unit": "C", "min": -40, "max": 125}},
+            "rules": [{"type": "temperature", "op": ">", "value": 40.0, "hysteresis": 1.0, "cooldown_sec": 60}],
+        }
+        old_dt = datetime(2026, 10, 1, 10, 0, 0, tzinfo=KST)
+        ing = SensorIngestor(self.repo, cfg, clock=lambda: 100.0, wall_clock=lambda: old_dt)
+        payload = json.dumps({"schema_version": 1, "sensor_id": "env-01", "type": "temperature", "value": 45.0, "unit": "C", "ts": old_dt.isoformat(timespec="milliseconds")})
+        out = ing.handle_message("edgesentinel/sensor/env-01/data", payload)
+        alert_eid = out["alerts"][0].event_id
+        self._make_event("ev-normal-old", "2026-10-01T10:00:01.000+09:00")
+
+        res = self.repo.delete_events_before("2026-11-21T00:00:00.000+09:00")
+        self.assertEqual(res["deleted"], 1)
+        remaining = {e.event_id for e in self.repo.recent(limit=10)}
+        self.assertEqual(remaining, {alert_eid})
+
+    def test_20_snapshot_file_removal_and_missing_or_outside_safe(self):
+        from system_monitor.retention import remove_snapshot_files
+
+        snap_dir = self.root / "data" / "events" / "2026-10-01"
+        snap_dir.mkdir(parents=True, exist_ok=True)
+        existing = snap_dir / "a.jpg"
+        existing.write_bytes(b"jpg-bytes")
+        outside = Path(self.tmp.name).parent / "outside_should_stay.txt"
+
+        self._make_event("ev-1", "2026-10-01T10:00:00.000+09:00", snapshot_path="data/events/2026-10-01/a.jpg")
+        self._make_event("ev-2", "2026-10-01T10:00:01.000+09:00", snapshot_path="data/events/2026-10-01/missing.jpg")
+
+        res = self.repo.delete_events_before("2026-11-21T00:00:00.000+09:00")
+        # Repository must not delete files itself
+        self.assertTrue(existing.exists())
+        self.assertEqual(len(res["snapshot_paths"]), 2)
+
+        removed = remove_snapshot_files(self.root, res["snapshot_paths"] + ["../outside_should_stay.txt"])
+        self.assertEqual(removed, 1)
+        self.assertFalse(existing.exists())
+        self.assertFalse(outside.exists())
+
+    def test_21_deleted_unforwarded_and_unpublished_counts(self):
+        cutoff = "2026-11-21T00:00:00.000+09:00"
+        # camera: unpub + unforwarded
+        self._make_event("c1", "2026-10-01T10:00:00.000+09:00", source="camera", published=False, uplinked=False)
+        # camera: pub + uplinked
+        self._make_event("c2", "2026-10-01T10:00:01.000+09:00", source="camera", published=True, uplinked=True)
+        # sensor: unpub (should NOT count in deleted_unpublished) + unforwarded
+        self._make_event("s1", "2026-10-01T10:00:02.000+09:00", source="sensor", published=False, uplinked=False)
+
+        res = self.repo.delete_events_before(cutoff)
+        self.assertEqual(res["deleted"], 3)
+        self.assertEqual(res["deleted_unforwarded"], 2)
+        self.assertEqual(res["deleted_unpublished"], 1)
+
+    def test_22_uplink_age_limit_and_expired_warning(self):
+        min_cap = (self.now_dt - timedelta(hours=72)).isoformat(timespec="milliseconds")
+        old_ts = (self.now_dt - timedelta(hours=73)).isoformat(timespec="milliseconds")
+        new_ts = (self.now_dt - timedelta(hours=1)).isoformat(timespec="milliseconds")
+        self._make_event("ev-expired", old_ts, uplinked=False)
+        self._make_event("ev-fresh", new_ts, uplinked=False)
+
+        pending = self.repo.pending_uplink(limit=20, min_captured_at=min_cap)
+        self.assertEqual([e.event_id for e in pending], ["ev-fresh"])
+
+        stats = self.repo.uplink_stats(min_captured_at=min_cap)
+        self.assertEqual(stats["uplink_backlog"], 1)
+        self.assertEqual(stats["uplink_expired"], 1)
+
+        stamp = self.now_dt.isoformat(timespec="seconds")
+        health = {"timestamp": stamp, "status": "ok", "ai_engine": "ok", "components": {"disk": {"status": "ok", "percent": 30}}}
+        # disabled -> no uplink_backlog_expired warning
+        st_dis = build_system_status(
+            sources={"health": health, "gateway_status": None, "uplink": {"timestamp": stamp, "uplink_enabled": False, "uplink_backlog": 1, "expired": 1}, "sensors": None},
+            services=None,
+            now_dt=self.now_dt,
+            device_id="orangepi-01",
+        )
+        self.assertNotIn("uplink_backlog_expired", st_dis["warnings"])
+        self.assertEqual(st_dis["components"]["uplink"]["expired"], 1)
+
+        # enabled -> uplink_backlog_expired warning present
+        st_en = build_system_status(
+            sources={"health": health, "gateway_status": None, "uplink": {"timestamp": stamp, "uplink_enabled": True, "uplink_connected": True, "uplink_backlog": 1, "expired": 1}, "sensors": None},
+            services=None,
+            now_dt=self.now_dt,
+            device_id="orangepi-01",
+        )
+        self.assertIn("uplink_backlog_expired", st_en["warnings"])
+        self.assertEqual(st_en["overall"], "ok")
+
+    def test_23_db_size_mb_includes_wal_and_triggers_warning(self):
+        from system_monitor.retention import db_size_mb
+
+        db_f = self.root / "sized.db"
+        wal_f = Path(str(db_f) + "-wal")
+        db_f.write_bytes(b"0" * (1024 * 1024))       # 1.0 MB
+        wal_f.write_bytes(b"1" * (512 * 1024))       # 0.5 MB
+        self.assertEqual(db_size_mb(db_f), 1.5)
+
+        stamp = self.now_dt.isoformat(timespec="seconds")
+        health_high = {
+            "timestamp": stamp,
+            "status": "ok",
+            "ai_engine": "ok",
+            "components": {
+                "disk": {"status": "ok", "percent": 30},
+                "storage": {"db_size_mb": 1025.0, "db_warn_mb": 1024.0, "last_cleanup": None},
+            },
+        }
+        st_high = build_system_status(
+            sources={"health": health_high, "gateway_status": None, "uplink": None, "sensors": None},
+            services=None,
+            now_dt=self.now_dt,
+            device_id="orangepi-01",
+        )
+        self.assertIn("db_size_high", st_high["warnings"])
+        self.assertEqual(st_high["overall"], "ok")
+        self.assertEqual(st_high["components"]["storage"]["db_size_mb"], 1025.0)
+
+        health_ok = {
+            "timestamp": stamp,
+            "status": "ok",
+            "ai_engine": "ok",
+            "components": {
+                "disk": {"status": "ok", "percent": 30},
+                "storage": {"db_size_mb": 1024.0, "db_warn_mb": 1024.0, "last_cleanup": None},
+            },
+        }
+        st_ok = build_system_status(
+            sources={"health": health_ok, "gateway_status": None, "uplink": None, "sensors": None},
+            services=None,
+            now_dt=self.now_dt,
+            device_id="orangepi-01",
+        )
+        self.assertNotIn("db_size_high", st_ok["warnings"])
+
+    def test_24_ai_engine_setup_logging_uses_rotating_file_handler(self):
+        import logging
+        import logging.handlers
+        from ai_engine.main import setup_logging
+
+        log_cfg = {"level": "INFO", "file": "logs/test_rot.log", "max_bytes": 12345, "backup_count": 3}
+        setup_logging(log_cfg, project_root=self.root)
+        root_logger = logging.getLogger()
+        rot_handlers = [h for h in root_logger.handlers if isinstance(h, logging.handlers.RotatingFileHandler)]
+        self.assertEqual(len(rot_handlers), 1)
+        self.assertEqual(rot_handlers[0].maxBytes, 12345)
+        self.assertEqual(rot_handlers[0].backupCount, 3)
+        for h in list(root_logger.handlers):
+            h.close()
+            root_logger.removeHandler(h)
+
+    def test_25_event_retention_days_clamped_to_snapshot_retention_days(self):
+        from system_monitor.retention import resolve_storage_retention
+
+        res = resolve_storage_retention({"event_retention_days": 3, "snapshot_retention_days": 7})
+        self.assertEqual(res["event_retention_days"], 7)
+        self.assertEqual(res["snapshot_retention_days"], 7)
+
+        res2 = resolve_storage_retention({"event_retention_days": 30, "snapshot_retention_days": 7})
+        self.assertEqual(res2["event_retention_days"], 30)
+
+    @unittest.skipUnless(HAS_FASTAPI, "fastapi/httpx not installed")
+    def test_26_backend_stats_uplink_backlog_and_expired_readonly(self):
+        from backend.app import create_app
+        from backend.settings import BackendSettings
+
+        old_ts = (self.now_dt - timedelta(hours=80)).isoformat(timespec="milliseconds")
+        new_ts = (self.now_dt - timedelta(hours=2)).isoformat(timespec="milliseconds")
+        self._make_event("ev-exp-1", old_ts, uplinked=False)
+        self._make_event("ev-exp-2", old_ts, uplinked=False)
+        self._make_event("ev-cur-1", new_ts, uplinked=False)
+        self._make_event("ev-done-1", new_ts, uplinked=True)
+
+        before_bytes = self.db_path.read_bytes()
+        shm_dir = self.root / "shm"
+        shm_dir.mkdir(exist_ok=True)
+        checker = MagicMock(spec=ServiceChecker)
+        checker.check.return_value = None
+        settings = BackendSettings(
+            root=self.root,
+            db_path=self.db_path,
+            snapshot_dir=Path("data/events"),
+            shm_dir=shm_dir,
+            uplink_max_backlog_age_hours=72.0,
+        )
+        client = TestClient(create_app(settings, service_checker=checker, clock=lambda: self.now_dt))
+        resp = client.get("/api/stats")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["uplink_backlog"], 1)
+        self.assertEqual(body["uplink_expired"], 2)
+        # Verify DB untouched (read-only)
+        self.assertEqual(self.db_path.read_bytes(), before_bytes)
+
+
 if __name__ == "__main__":
     unittest.main()

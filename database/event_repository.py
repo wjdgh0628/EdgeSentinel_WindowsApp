@@ -194,7 +194,12 @@ class EventRepository:
             logger.error("DB update failed for %s: %s", event_id, exc)
             return False
 
-    def pending_uplink(self, limit: int = 20) -> List[Event]:
+    def pending_uplink(self, limit: int = 20, min_captured_at: Optional[str] = None) -> List[Event]:
+        if min_captured_at is not None:
+            return self._select(
+                "WHERE uplink_forwarded_at IS NULL AND captured_at >= ? ORDER BY captured_at ASC LIMIT ?",
+                (min_captured_at, limit),
+            )
         return self._select(
             "WHERE uplink_forwarded_at IS NULL ORDER BY captured_at ASC LIMIT ?",
             (limit,),
@@ -222,22 +227,34 @@ class EventRepository:
             logger.error("DB uplink update failed for %s: %s", event_id, exc)
             return False
 
-    def uplink_stats(self) -> Dict[str, Any]:
+    def uplink_stats(self, min_captured_at: Optional[str] = None) -> Dict[str, Any]:
         try:
             with self._connect() as conn:
-                backlog = conn.execute(
-                    "SELECT COUNT(*) FROM events WHERE uplink_forwarded_at IS NULL"
-                ).fetchone()[0]
+                if min_captured_at is not None:
+                    backlog = conn.execute(
+                        "SELECT COUNT(*) FROM events WHERE uplink_forwarded_at IS NULL AND captured_at >= ?",
+                        (min_captured_at,),
+                    ).fetchone()[0]
+                    expired = conn.execute(
+                        "SELECT COUNT(*) FROM events WHERE uplink_forwarded_at IS NULL AND captured_at < ?",
+                        (min_captured_at,),
+                    ).fetchone()[0]
+                else:
+                    backlog = conn.execute(
+                        "SELECT COUNT(*) FROM events WHERE uplink_forwarded_at IS NULL"
+                    ).fetchone()[0]
+                    expired = 0
                 last_up = conn.execute(
                     "SELECT MAX(uplink_forwarded_at) FROM events"
                 ).fetchone()[0]
             return {
                 "uplink_backlog": int(backlog),
+                "uplink_expired": int(expired),
                 "last_uplinked_at": _utc_sqlite_to_kst_iso(last_up),
             }
         except sqlite3.Error as exc:
             logger.error("DB uplink_stats query failed: %s", exc)
-            return {"uplink_backlog": -1, "last_uplinked_at": None}
+            return {"uplink_backlog": -1, "uplink_expired": -1, "last_uplinked_at": None}
 
     def clear_snapshots(self, paths: List[str]) -> bool:
         try:
@@ -327,6 +344,73 @@ class EventRepository:
         except sqlite3.Error as exc:
             logger.error("DB readings query failed for %s: %s", sensor_id, exc)
             return []
+
+
+    def delete_events_before(self, cutoff_kst_iso: str, batch: int = 5000) -> Dict[str, Any]:
+        limit = max(1, int(batch))
+        deleted_total = 0
+        deleted_unforwarded = 0
+        deleted_unpublished = 0
+        snapshot_paths: List[str] = []
+        try:
+            while True:
+                with self._connect() as conn:
+                    rows = conn.execute(
+                        "SELECT event_id, snapshot_path, uplink_forwarded_at, source, mqtt_published_at "
+                        "FROM events "
+                        "WHERE captured_at < ? "
+                        "  AND event_id NOT IN ("
+                        "      SELECT alert_event_id FROM sensor_alert_state WHERE alert_event_id IS NOT NULL"
+                        "  ) "
+                        "LIMIT ?",
+                        (cutoff_kst_iso, limit),
+                    ).fetchall()
+                    if not rows:
+                        break
+                    eids = [r["event_id"] for r in rows]
+                    for r in rows:
+                        sp = r["snapshot_path"]
+                        if sp:
+                            snapshot_paths.append(str(sp))
+                        if r["uplink_forwarded_at"] is None:
+                            deleted_unforwarded += 1
+                        if r["source"] == "camera" and r["mqtt_published_at"] is None:
+                            deleted_unpublished += 1
+                    batch_deleted = 0
+                    for i in range(0, len(eids), 500):
+                        chunk = eids[i : i + 500]
+                        placeholders = ",".join("?" for _ in chunk)
+                        cur = conn.execute(
+                            f"DELETE FROM events WHERE event_id IN ({placeholders})",
+                            chunk,
+                        )
+                        batch_deleted += int(cur.rowcount)
+                    deleted_total += batch_deleted
+                    if batch_deleted <= 0:
+                        break
+            return {
+                "deleted": deleted_total,
+                "deleted_unforwarded": deleted_unforwarded,
+                "deleted_unpublished": deleted_unpublished,
+                "snapshot_paths": snapshot_paths,
+            }
+        except sqlite3.Error as exc:
+            logger.error("DB delete_events_before failed after %d rows: %s", deleted_total, exc)
+            return {
+                "deleted": deleted_total,
+                "deleted_unforwarded": deleted_unforwarded,
+                "deleted_unpublished": deleted_unpublished,
+                "snapshot_paths": snapshot_paths,
+            }
+
+    def wal_checkpoint_truncate(self) -> bool:
+        try:
+            with self._connect() as conn:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            return True
+        except sqlite3.Error as exc:
+            logger.warning("PRAGMA wal_checkpoint(TRUNCATE) failed: %s", exc)
+            return False
 
     def delete_readings_before(self, cutoff_iso: str, batch_size: int = 5000) -> int:
         total = 0

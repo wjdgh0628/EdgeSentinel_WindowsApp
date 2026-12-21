@@ -1,5 +1,6 @@
 import argparse
 import logging
+import logging.handlers
 import os
 import signal
 import sys
@@ -35,15 +36,23 @@ def load_config(config_path: Path) -> Dict[str, Any]:
         return yaml.safe_load(f)
 
 
-def setup_logging(log_cfg: Dict[str, Any]) -> logging.Logger:
+def setup_logging(log_cfg: Dict[str, Any], project_root: Path = PROJECT_ROOT) -> logging.Logger:
     level_name = str(log_cfg.get("level", "INFO")).upper()
     level = getattr(logging, level_name, logging.INFO)
-    log_file = PROJECT_ROOT / log_cfg.get("file", "logs/edgesentinel.log")
+    log_rel = Path(log_cfg.get("file", "logs/edgesentinel.log"))
+    log_file = log_rel if log_rel.is_absolute() else (Path(project_root) / log_rel)
     log_file.parent.mkdir(parents=True, exist_ok=True)
+    max_bytes = int(log_cfg.get("max_bytes", 10 * 1024 * 1024))
+    backup_count = int(log_cfg.get("backup_count", 5))
 
     handlers: List[logging.Handler] = [
         logging.StreamHandler(sys.stdout),
-        logging.FileHandler(log_file, encoding="utf-8"),
+        logging.handlers.RotatingFileHandler(
+            log_file,
+            maxBytes=max_bytes,
+            backupCount=backup_count,
+            encoding="utf-8",
+        ),
     ]
     logging.basicConfig(
         level=level,

@@ -134,6 +134,7 @@
   "uplink_enabled": true,
   "uplink_connected": true,
   "uplink_backlog": 0,
+  "expired": 0,
   "last_uplinked_at": "2026-12-17T15:12:20+09:00"
 }
 ```
@@ -271,7 +272,7 @@
   - 집합에 없는 예상 외 상태 값이 들어오면 `status`는 `unknown`으로 정규화하되 원래 값을 `raw_status` 필드에 보존합니다.
 - **원본 누락·stale:** 원본 파일이 없거나 `stale`(기본 30초, `sensors`는 `sensors.stale_sec + 30`초)이면 해당 컴포넌트는 `{"status": "unknown", "reason": "source_missing|source_stale"}`로 표시됩니다.
 - **`overall`:** `health.status`를 그대로 따릅니다. `health.json`이 없거나 stale이면 `"unknown"`입니다.
-- **`warnings` 전용 항목 (`overall` 불변):** `uplink_disconnected`, `uplink_backlog_high`(업링크 활성 시 ≥100), `sensors_stale`, `sensor_inbox_backlog`, `sensor_db_failed`, `sensor_queue_dropped`, `spool_pending`, `source_stale:<name>`, `service_inactive:<unit>` (`edgesentinel-backend`는 선택 서비스로 경고 제외).
+- **`warnings` 전용 항목 (`overall` 불변):** `uplink_disconnected`, `uplink_backlog_high`(업링크 활성 시 ≥100), `uplink_backlog_expired`(업링크 활성 시 만료 미전달 >0), `db_size_high`(`db_size_mb > storage.db_warn_mb`), `sensors_stale`, `sensor_inbox_backlog`, `sensor_db_failed`, `sensor_queue_dropped`, `spool_pending`, `source_stale:<name>`, `service_inactive:<unit>` (`edgesentinel-backend`는 선택 서비스로 경고 제외).
 - **센서 상태:** `health.components.sensors` 대신 `sensors.json` 원본에서 직접 계산(`ok` / `stale` / `none` / `unknown`).
 - **브로커 장애 시 확인:** 로컬 MQTT 브로커가 죽어 있어도 `/dev/shm/edgesentinel/system_status.json`과 `python3 scripts/show_status.py`로 최신 통합 상태를 확인할 수 있습니다.
 
@@ -344,3 +345,13 @@
 - **`sensors.json`의 `active_alerts` 및 `system/status` 경고:**
   - `sensors.json`에 `active_alerts: [{"sensor_id", "type", "rule_key", "since", "value", "suppressed"}]`와 `stats.alerts_cleared`가 추가됩니다.
   - `active_alerts`가 있으면 `edgesentinel/system/status`의 `warnings`에 `sensor_alert_active:<sensor_id>`가 추가됩니다(`overall`은 변경하지 않음).
+
+### 데이터 수명 관리·업링크 나이 상한·DB 크기 보고 (6주차 Day 2)
+
+- **업링크 backlog 나이 상한 (`uplink.max_backlog_age_hours`, 기본 `72`시간):**
+  - `pending_uplink`는 `captured_at >= now - max_backlog_age_hours` 범위의 미전달 이벤트만 상위 브로커로 전송합니다.
+  - 상한을 넘긴 미전달 이벤트는 상위로 전송하지 않고 `expired` 건수로만 분리 집계하며, 실제 행 삭제는 30일 보존 정리(`delete_events_before`)가 담당합니다.
+  - `uplink.json`, `gateway_status.json`, `system_status.components.uplink`에 `expired` 필드가 포함되며, `uplink_backlog_expired` 경고는 업링크 `enabled: true`일 때만 발생합니다.
+- **저장소·정리 상태 (`health.json` / `system_status.components.storage`):**
+  - `storage.db_size_mb`: SQLite DB 파일과 `-wal` 파일 크기 합(MB, 소수 1자리). `storage.db_warn_mb`(기본 `1024`) 초과 시 `warnings`에 `db_size_high` 추가(`overall` 불변).
+  - `storage.last_cleanup`: 최근 10분 정리 주기 결과 `{"at", "events_deleted", "readings_deleted", "snapshots_deleted"}`.

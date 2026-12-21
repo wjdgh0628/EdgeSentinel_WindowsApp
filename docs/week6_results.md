@@ -35,3 +35,24 @@
   2. `sim_sensor.py --sensor-id env-w6fix --count 4 --interval 1 --base 24 --spike-at 1 --spike-count 1 --spike-value 43` → `sensor_alert`(`71a9adf8-...`, `43.0°C`) → `sensor_alert_cleared`(`eaf8989c-...`, `24.0°C`, `duration_sec=1.023`) (**통과**)
   3. 쿨다운(60초) 내 `sim_sensor.py --sensor-id env-w6fix --count 68 --interval 1 --base 50` 실행 → 진입 시(`14:32:58.780`) 억제 후 약 60초 지속 시점(`14:33:59.063`)에 `sensor_alert` **1건**(`586354cb-...`, `details.after_suppression=true`, `details.reminder=false`) 발행 확인 (**통과**)
   4. `sim_sensor.py --sensor-id env-w6fix --count 3 --interval 1 --base 24` → `sensor_alert_cleared` **1건**(`1627b859-...`, `alert_event_id=586354cb-...`, `alert_since=14:32:58.780`, `duration_sec=71.761`), `/api/sensors`에서 `env-w6fix`의 `alert_state.state="normal"` 확인 (**통과**)
+
+## Day 2: 데이터 수명 관리·업링크 backlog 상한·로그 회전·DB 크기 보고 (2026-12-21)
+
+- **변경 요약:**
+  - `config/config.yaml`: `storage.{event_retention_days: 30, snapshot_retention_days: 7, snapshot_max_total_mb: 2000, db_warn_mb: 1024}`, `uplink.max_backlog_age_hours: 72`, `logging.{max_bytes: 10485760, backup_count: 5}` 추가
+  - `database/event_repository.py`: `delete_events_before(cutoff_kst_iso, batch=5000)` 추가(열린 알림 `sensor_alert_state.alert_event_id` 보호, 배치별 짧은 트랜잭션, `snapshot_paths` 반환만 수행), `wal_checkpoint_truncate()` 추가, `pending_uplink(limit, min_captured_at)` 및 `uplink_stats(min_captured_at)`에 72시간 상한(`uplink_backlog` / `uplink_expired`) 반영
+    - `EXPLAIN QUERY PLAN` 확인: `SEARCH events USING INDEX idx_events_uplink (uplink_forwarded_at=? AND captured_at>?)`
+  - `system_monitor/retention.py`, `system_monitor/main.py`, `system_monitor/system_status.py`: `resolve_storage_retention()`(`event_retention_days < snapshot_retention_days` 보정), `remove_snapshot_files()`(커밋 후 안전 삭제, 프로젝트 루트 밖 경로 건너뜀), `db_size_mb()`(DB+WAL 합), 10분 정리 주기에서 이벤트 행 삭제·1,000행 이상 삭제 시 `PRAGMA wal_checkpoint(TRUNCATE)`, `storage.{db_size_mb, last_cleanup}`·`uplink.expired`·경고(`db_size_high`, `uplink_backlog_expired`) 노출
+  - `iot_gateway/uplink.py`, `iot_gateway/main.py`, `iot_gateway/status.py`: 업링크 72시간 나이 상한 및 `expired` 필드 반영
+  - `ai_engine/main.py`, `deploy/journald/edgesentinel.conf`: `setup_logging()`을 `RotatingFileHandler`(10MB × 5)로 교체, journald 용량·보존 예시 파일 추가
+  - `backend/settings.py`, `backend/queries.py`, `backend/app.py`, `backend/static/index.html`, `scripts/show_status.py`: `/api/stats`에 `uplink_backlog`/`uplink_expired` 반영(읽기 전용), 대시보드 저장 카드 DB 크기 및 경고 문구 2종 추가, `show_status.py`에 `db`, `expired` 출력 추가
+- **단위·통합 테스트:**
+  - 명령: `python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py tests/test_week5_backend.py tests/test_week5_integration.py tests/test_week6.py`
+  - 결과: **138/138 통과** *(신규 Day 2 테스트 `test_17`~`test_26` 10건 포함)*
+- **Orange Pi 실기기 짧은 검증 (`2026-12-21 14:52:06 ~ 14:52:21 KST`):**
+  1. 시작 전 상태: `events` **2,756건**(`MIN=2026-12-17T10:05:07.878+09:00`), `data/edgesentinel.db` `2,166,784` bytes (`2.1 MB`)
+  2. 사본 DB(`/tmp/es_copy.db`) 1일 기준(`2026-12-20T14:52:06.322+09:00`) `delete_events_before()` 호출: `deleted=1282`, `deleted_unforwarded=0`, `deleted_unpublished=0`, `snapshot_paths=1274` 반환, 사본 잔존 **1,474건** 확인 후 사본 삭제(원본 DB·스냅샷 무손상) (**통과**)
+  3. 기본값(30일)으로 서비스 재시작 후 5종 `active`, `edgesentinel-monitor` 정리 주기 오류 0건 확인 (**통과**)
+  4. `show_status.py`: `storage` `disk=31.9% db=2.1MB unpub=0 spool=0`, `uplink` `enabled=False backlog=392 expired=0` (`uplink_backlog_expired` 경고 미발생), `/api/stats` `uplink_backlog=392`, `uplink_expired=0` 일치 (**통과**)
+  5. `logs/edgesentinel.log`(`979,903` bytes): `RotatingFileHandler` 교체·재시작 후 정상 로그 기록 지속 확인 (**통과**)
+  6. 종료 후 상태: `events` **2,759건**(30일 이내 보존 + 신규 3건), `data/edgesentinel.db` `2,170,880` bytes (`2.1 MB`, WAL `0` bytes)

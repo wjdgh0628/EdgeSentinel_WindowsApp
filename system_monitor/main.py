@@ -26,7 +26,7 @@ from system_monitor.diagnostics import (
 )
 from system_monitor.health import evaluate, read_heartbeat
 from system_monitor.metrics import collect, read_cpu_times
-from system_monitor.retention import cleanup_snapshots
+from system_monitor.retention import cleanup_snapshots, db_size_mb, remove_snapshot_files, resolve_storage_retention
 from system_monitor.system_status import ServiceChecker, build_system_status, read_json_file
 
 KST = timezone(timedelta(hours=9))
@@ -57,8 +57,18 @@ def main() -> None:
     device_id = str(cfg.get("device_id", "orangepi-01"))
 
     st_cfg = cfg.get("storage", {})
+    up_cfg = cfg.get("uplink", {})
+    ret_cfg = resolve_storage_retention(st_cfg)
+    event_retention_days = ret_cfg["event_retention_days"]
+    snapshot_retention_days = ret_cfg["snapshot_retention_days"]
+    snapshot_max_total_mb = ret_cfg["snapshot_max_total_mb"]
+    db_warn_mb = ret_cfg["db_warn_mb"]
+    snapshot_dir_rel = str(st_cfg.get("snapshot_dir", "data/events"))
+    uplink_max_backlog_age_hours = float(up_cfg.get("max_backlog_age_hours", 72.0))
+    db_rel = st_cfg.get("db_path", "data/edgesentinel.db")
+    db_path = Path(db_rel) if Path(db_rel).is_absolute() else (ROOT / db_rel)
     repo = EventRepository(
-        ROOT / st_cfg.get("db_path", "data/edgesentinel.db"),
+        db_path,
         busy_timeout_sec=float(st_cfg.get("busy_timeout_sec", 5.0)),
     )
     spool_dir = ROOT / "data" / "spool"
@@ -75,6 +85,7 @@ def main() -> None:
     prev = read_cpu_times()
     next_cleanup = 0.0
     prev_mqtt_status = None
+    last_cleanup = None
 
     while True:
         time.sleep(5.0)
@@ -111,11 +122,22 @@ def main() -> None:
                     "status": "degraded" if metrics["disk_percent"] >= 90 else "ok",
                     "percent": metrics["disk_percent"],
                 },
+                "storage": {
+                    "db_size_mb": db_size_mb(db_path),
+                    "db_warn_mb": db_warn_mb,
+                    "last_cleanup": last_cleanup,
+                },
                 "mqtt": mqtt_diag,
                 "sensors": sensors_diag,
             },
         }
-        gw_payload = build_gateway_status(repo, spool_dir, gw_mqtt.is_connected, stamp)
+        gw_payload = build_gateway_status(
+            repo,
+            spool_dir,
+            gw_mqtt.is_connected,
+            stamp,
+            max_backlog_age_hours=uplink_max_backlog_age_hours,
+        )
 
         system_status_payload = build_system_status(
             sources={
@@ -129,6 +151,7 @@ def main() -> None:
             device_id=device_id,
             stale_sec=30.0,
             sensors_stale_sec=sensor_stale_sec + 30.0,
+            db_warn_mb=db_warn_mb,
         )
 
         try:
@@ -146,15 +169,42 @@ def main() -> None:
             gw_mqtt.publish_json(TOPICS["gateway_status"], gw_payload, qos=1, retain=True)
 
         if now_mono >= next_cleanup:
-            removed = cleanup_snapshots(ROOT, "data/events", max_age_days=7, max_total_mb=2000, repo=repo)
+            removed = cleanup_snapshots(
+                ROOT,
+                snapshot_dir_rel,
+                max_age_days=snapshot_retention_days,
+                max_total_mb=snapshot_max_total_mb,
+                repo=repo,
+            )
             if removed:
                 logging.info("Removed %d old snapshots", len(removed))
+            ev_cutoff_iso = (datetime.now(KST) - timedelta(days=event_retention_days)).isoformat(
+                timespec="milliseconds"
+            )
+            ev_res = repo.delete_events_before(ev_cutoff_iso)
+            extra_snaps = remove_snapshot_files(ROOT, ev_res["snapshot_paths"])
+            if ev_res["deleted"] > 0:
+                logging.info(
+                    "Removed %d old events (unforwarded=%d, unpublished=%d, extra_snapshots=%d)",
+                    ev_res["deleted"],
+                    ev_res["deleted_unforwarded"],
+                    ev_res["deleted_unpublished"],
+                    extra_snaps,
+                )
             cutoff_iso = (datetime.now(KST) - timedelta(days=sensor_retention_days)).isoformat(
                 timespec="milliseconds"
             )
             deleted_readings = repo.delete_readings_before(cutoff_iso)
             if deleted_readings:
                 logging.info("Removed %d old sensor readings", deleted_readings)
+            if (ev_res["deleted"] + deleted_readings) >= 1000:
+                repo.wal_checkpoint_truncate()
+            last_cleanup = {
+                "at": datetime.now(KST).isoformat(timespec="seconds"),
+                "events_deleted": int(ev_res["deleted"]),
+                "readings_deleted": int(deleted_readings),
+                "snapshots_deleted": len(removed) + extra_snaps,
+            }
             next_cleanup = now_mono + 600
 
 

@@ -24,6 +24,7 @@ class BackendSettings:
     status_stale_sec: float = 30.0
     max_page_size: int = 200
     sensor_rule_keys: FrozenSet[str] = field(default_factory=frozenset)
+    uplink_max_backlog_age_hours: float = 72.0
 
 
 def load_settings(config_path: Path, root: Path) -> BackendSettings:
@@ -34,6 +35,7 @@ def load_settings(config_path: Path, root: Path) -> BackendSettings:
 
     st_cfg = cfg.get("storage") or {}
     sen_cfg = cfg.get("sensors") or {}
+    up_cfg = cfg.get("uplink") or {}
     be_cfg = cfg.get("backend") or {}
 
     db_rel = st_cfg.get("db_path", "data/edgesentinel.db")
@@ -55,4 +57,5 @@ def load_settings(config_path: Path, root: Path) -> BackendSettings:
         status_stale_sec=float(be_cfg.get("status_stale_sec", 30.0)),
         max_page_size=int(be_cfg.get("max_page_size", 200)),
         sensor_rule_keys=extract_rule_keys(sen_cfg.get("rules") or []),
+        uplink_max_backlog_age_hours=float(up_cfg.get("max_backlog_age_hours", 72.0)),
     )

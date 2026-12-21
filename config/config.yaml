@@ -35,6 +35,10 @@ storage:
   snapshot_dir: "data/events"
   jpeg_quality: 90
   busy_timeout_sec: 5.0
+  event_retention_days: 30
+  snapshot_retention_days: 7
+  snapshot_max_total_mb: 2000
+  db_warn_mb: 1024
 
 mqtt:
   enabled: true
@@ -56,6 +60,8 @@ display:
 logging:
   level: "INFO"
   file: "logs/edgesentinel.log"
+  max_bytes: 10485760
+  backup_count: 5
 
 uplink:
   enabled: false
@@ -71,6 +77,7 @@ uplink:
   password_env: "EDGESENTINEL_UPLINK_PASSWORD"
   tls: false
   ca_certs: null
+  max_backlog_age_hours: 72
 
 sensors:
   enabled: true

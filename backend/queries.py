@@ -301,6 +301,7 @@ def daily_stats(
     conn: sqlite3.Connection,
     from_ts: str,
     to_ts: str,
+    uplink_min_captured_at: Optional[str] = None,
 ) -> Dict[str, Any]:
     by_class_rows = conn.execute(
         "SELECT class_name, COUNT(*) AS cnt FROM events "
@@ -326,9 +327,20 @@ def daily_stats(
         "SELECT COUNT(*) FROM events "
         "WHERE source = 'camera' AND mqtt_published_at IS NULL"
     ).fetchone()[0]
-    uplink_backlog = conn.execute(
-        "SELECT COUNT(*) FROM events WHERE uplink_forwarded_at IS NULL"
-    ).fetchone()[0]
+    if uplink_min_captured_at is not None:
+        uplink_backlog = conn.execute(
+            "SELECT COUNT(*) FROM events WHERE uplink_forwarded_at IS NULL AND captured_at >= ?",
+            (uplink_min_captured_at,),
+        ).fetchone()[0]
+        uplink_expired = conn.execute(
+            "SELECT COUNT(*) FROM events WHERE uplink_forwarded_at IS NULL AND captured_at < ?",
+            (uplink_min_captured_at,),
+        ).fetchone()[0]
+    else:
+        uplink_backlog = conn.execute(
+            "SELECT COUNT(*) FROM events WHERE uplink_forwarded_at IS NULL"
+        ).fetchone()[0]
+        uplink_expired = 0
     readings_count = conn.execute(
         "SELECT COUNT(*) FROM sensor_readings "
         "WHERE measured_at >= ? AND measured_at < ?",
@@ -342,6 +354,7 @@ def daily_stats(
         "sensor_alerts_cleared": int(sensor_alerts_cleared),
         "unpublished_count": int(unpublished_count),
         "uplink_backlog": int(uplink_backlog),
+        "uplink_expired": int(uplink_expired),
         "readings_count": int(readings_count),
     }
 

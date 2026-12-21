@@ -470,6 +470,8 @@
     const st = (statusData && statusData.components && statusData.components.storage) || {};
     if (code === "uplink_disconnected") return "상위 브로커 연결 끊김 (대기 " + (up.backlog ?? 0) + "건)";
     if (code === "uplink_backlog_high") return "업링크 대기 과다 (" + (up.backlog ?? 0) + "건)";
+    if (code === "uplink_backlog_expired") return "업링크 만료 미전달 (" + (up.expired ?? 0) + "건)";
+    if (code === "db_size_high") return "DB 용량 경고 (" + (st.db_size_mb ?? "-") + " MB)";
     if (code === "sensors_stale") return "응답 없는 센서 있음 (" + ((sen.stale && sen.stale.length) || 0) + "개)";
     if (code === "sensor_inbox_backlog") return "센서 수신 대기 적체 (" + (stats.inbox_backlog ?? 0) + "건)";
     if (code === "sensor_db_failed") return "센서 DB 저장 실패 발생 (" + (stats.db_failed ?? 0) + "건)";
@@ -506,7 +508,7 @@
       { title: "로컬 MQTT", st: (c.mqtt && c.mqtt.status) || "unknown", body: "브로커 연결: " + (c.mqtt && c.mqtt.broker_connected === true ? "연결됨" : (c.mqtt && c.mqtt.broker_connected === false ? "끊김" : "-")) },
       { title: "업링크", st: (c.uplink && c.uplink.status) || "unknown", body: (c.uplink && c.uplink.reason) ? translateReason(c.uplink.reason) : ("대기 " + ((c.uplink && c.uplink.backlog) ?? "-") + "건 / 최근: " + fmtShortTime(c.uplink && c.uplink.last_uplinked_at)) },
       { title: "센서", st: (c.sensors && c.sensors.status) || "unknown", body: (c.sensors && c.sensors.reason) ? translateReason(c.sensors.reason) : ("총 " + ((c.sensors && c.sensors.count) ?? 0) + "개 / 무응답 " + ((c.sensors && c.sensors.stale && c.sensors.stale.length) || 0) + "개") },
-      { title: "저장", st: (c.storage && c.storage.status) || "unknown", body: "디스크 " + ((c.storage && c.storage.disk_percent) ?? "-") + "% / 미발행 " + ((c.storage && c.storage.unpublished_count) ?? "-") + " / 스풀 " + ((c.storage && c.storage.spool_count) ?? "-") },
+      { title: "저장", st: (c.storage && c.storage.status) || "unknown", body: "디스크 " + ((c.storage && c.storage.disk_percent) ?? "-") + "% / DB " + ((c.storage && c.storage.db_size_mb != null) ? (c.storage.db_size_mb + "MB") : "-") + " / 미발행 " + ((c.storage && c.storage.unpublished_count) ?? "-") + " / 스풀 " + ((c.storage && c.storage.spool_count) ?? "-") },
       { title: "서비스", st: (c.services && c.services.status) || "unknown", body: "활성 " + activeCnt + "/" + totalCnt },
       { title: "데이터 출처", st: data.served_from === "system_status" ? "ok" : "degraded", body: (data.served_from || "-") + " (" + srcAges + ")" },
     ];

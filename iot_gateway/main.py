@@ -237,6 +237,7 @@ def main() -> int:
             batch_size=batch_size,
             max_per_sec=float(up_cfg.get("max_per_sec", 10)),
             ack_timeout_sec=float(up_cfg.get("ack_timeout_sec", 30)),
+            max_backlog_age_hours=float(up_cfg.get("max_backlog_age_hours", 72.0)),
         )
         up_mqtt.connect(timeout=5.0, blocking=False)
         logger.info("Uplink gateway enabled (host=%s:%s, topic=%s)", up_mqtt.host, up_mqtt.port, bridge.topic)
@@ -283,9 +284,26 @@ def main() -> int:
                 except OSError as exc:
                     logger.warning("Failed to write %s: %s", UPLINK_SHM_PATH, exc)
             elif now_mono - last_standby_write >= 10.0 or last_standby_write == 0.0:
-                stamp = datetime.now(KST).isoformat(timespec="seconds")
+                now_dt = datetime.now(KST)
+                stamp = now_dt.isoformat(timespec="seconds")
+                max_age_h = float(up_cfg.get("max_backlog_age_hours", 72.0))
+                min_cap = (
+                    (now_dt - timedelta(hours=max_age_h)).isoformat(timespec="milliseconds")
+                    if max_age_h > 0
+                    else None
+                )
+                up_stats = repo.uplink_stats(min_captured_at=min_cap)
                 try:
-                    write_json_atomic(UPLINK_SHM_PATH, {"timestamp": stamp, "uplink_enabled": False})
+                    write_json_atomic(
+                        UPLINK_SHM_PATH,
+                        {
+                            "timestamp": stamp,
+                            "uplink_enabled": False,
+                            "uplink_backlog": up_stats["uplink_backlog"],
+                            "expired": up_stats["uplink_expired"],
+                            "last_uplinked_at": up_stats["last_uplinked_at"],
+                        },
+                    )
                 except OSError as exc:
                     logger.warning("Failed to write uplink standby file: %s", exc)
                 last_standby_write = now_mono

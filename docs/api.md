@@ -38,7 +38,7 @@
 | GET | `/api/sensors` | 센서별 최신 측정값(`MAX(measured_at)`) + `sensors.json` `stale`/`last_seen` + `alert_state` | `sensors.json` 미존재 시 `stale: null`, 옛 DB면 `alert_state: null` |
 | GET | `/api/sensors/{sensor_id}/readings` | 센서 측정값 시계열 (시간 오름차순) | `from`/`to`(기본 1시간, 최대 7일), `limit`(1~5000, 기본 1000), `truncated` 반환 |
 | GET | `/api/sensors/{sensor_id}/summary` | 차트용 구간 집계(`min`/`max`/`avg`/`count`) | `bucket`(`1m`/`5m`/`1h`), `from`/`to`(기본 1시간, 최대 7일), 버킷 1,500개·행 50,000건 초과 시 `400` |
-| GET | `/api/stats` | 특정 날짜(KST) 일일 요약 통계 (`sensor_alerts`, `sensor_alerts_cleared` 분리) | `date=YYYY-MM-DD` (기본 오늘) |
+| GET | `/api/stats` | 특정 날짜(KST) 일일 요약 통계 (`sensor_alerts`, `sensor_alerts_cleared`, 72시간 기준 `uplink_backlog`·`uplink_expired` 분리) | `date=YYYY-MM-DD` (기본 오늘) |
 
 ## 4. 예시 요청 및 응답 (`curl`)
 

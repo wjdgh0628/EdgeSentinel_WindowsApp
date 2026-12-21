@@ -330,12 +330,19 @@ def create_app(
 
     @app.get("/api/stats")
     def api_stats(date: Optional[str] = Query(None)) -> Dict[str, Any]:
+        now_dt = clock()
         try:
-            date_label, from_ts, to_ts = parse_kst_date_range(date, now_dt=clock())
+            date_label, from_ts, to_ts = parse_kst_date_range(date, now_dt=now_dt)
         except InvalidRangeError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        min_cap = None
+        if settings.uplink_max_backlog_age_hours > 0:
+            ref = now_dt if now_dt.tzinfo else now_dt.replace(tzinfo=KST)
+            min_cap = (ref.astimezone(KST) - timedelta(hours=settings.uplink_max_backlog_age_hours)).isoformat(
+                timespec="milliseconds"
+            )
         with connect_ro(settings.db_path, timeout=settings.busy_timeout_sec) as conn:
-            stats = daily_stats(conn, from_ts, to_ts)
+            stats = daily_stats(conn, from_ts, to_ts, uplink_min_captured_at=min_cap)
         return {"date": date_label, "from": from_ts, "to": to_ts, **stats}
 
     if STATIC_DIR.is_dir():

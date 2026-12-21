@@ -107,6 +107,7 @@ def build_system_status(
     device_id: str,
     stale_sec: float = 30.0,
     sensors_stale_sec: float = 90.0,
+    db_warn_mb: float = 1024.0,
 ) -> Dict[str, Any]:
     ref_kst = (now_dt if now_dt.tzinfo else now_dt.replace(tzinfo=KST)).astimezone(KST)
     warnings: List[str] = []
@@ -155,9 +156,14 @@ def build_system_status(
         )
 
         raw_disk = h_comps.get("disk") if isinstance(h_comps.get("disk"), dict) else {}
+        raw_storage = h_comps.get("storage") if isinstance(h_comps.get("storage"), dict) else {}
+        cur_db_size_mb = raw_storage.get("db_size_mb")
+        eff_db_warn_mb = raw_storage.get("db_warn_mb", db_warn_mb)
         storage_comp = _with_norm_status(
             {
                 "disk_percent": raw_disk.get("percent"),
+                "db_size_mb": cur_db_size_mb,
+                "last_cleanup": raw_storage.get("last_cleanup"),
                 "unpublished_count": gw.get("unpublished_count") if gw is not None else None,
                 "spool_count": gw.get("spool_count") if gw is not None else None,
                 "last_published_at": gw.get("last_published_at") if gw is not None else None,
@@ -166,6 +172,12 @@ def build_system_status(
         )
         if gw is not None and isinstance(gw.get("spool_count"), int) and gw["spool_count"] > 0:
             warnings.append("spool_pending")
+        if (
+            isinstance(cur_db_size_mb, (int, float))
+            and isinstance(eff_db_warn_mb, (int, float))
+            and cur_db_size_mb > eff_db_warn_mb
+        ):
+            warnings.append("db_size_high")
 
     # Uplink component
     if uplink is None:
@@ -176,6 +188,9 @@ def build_system_status(
         backlog = uplink.get("uplink_backlog")
         if backlog is None and gw is not None:
             backlog = gw.get("uplink_backlog")
+        expired = uplink.get("expired")
+        if expired is None and gw is not None:
+            expired = gw.get("expired")
         last_up = uplink.get("last_uplinked_at")
         if last_up is None and gw is not None:
             last_up = gw.get("last_uplinked_at")
@@ -191,12 +206,15 @@ def build_system_status(
 
         if enabled and isinstance(backlog, int) and backlog >= 100:
             warnings.append("uplink_backlog_high")
+        if enabled and isinstance(expired, int) and expired > 0:
+            warnings.append("uplink_backlog_expired")
 
         uplink_comp = {
             "status": up_status,
             "enabled": enabled,
             "connected": connected,
             "backlog": backlog,
+            "expired": expired,
             "last_uplinked_at": last_up,
             "inflight": inflight,
         }

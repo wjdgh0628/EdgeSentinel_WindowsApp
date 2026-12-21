@@ -67,20 +67,31 @@ def build_gateway_status(
     uplink_shm_path: Path = DEFAULT_UPLINK_SHM_PATH,
     now_dt: Optional[datetime] = None,
     stale_sec: float = 30.0,
+    max_backlog_age_hours: float = 72.0,
 ) -> Dict[str, Any]:
     stats = repo.publish_stats()
-    up_stats = repo.uplink_stats()
+    ref_dt = now_dt if now_dt is not None else datetime.now(KST)
+    if ref_dt.tzinfo is None:
+        ref_dt = ref_dt.replace(tzinfo=KST)
+    min_cap = (
+        (ref_dt.astimezone(KST) - timedelta(hours=float(max_backlog_age_hours))).isoformat(timespec="milliseconds")
+        if max_backlog_age_hours and float(max_backlog_age_hours) > 0
+        else None
+    )
+    up_stats = repo.uplink_stats(min_captured_at=min_cap)
     up_shm = read_uplink_status(uplink_shm_path, now_dt=now_dt, stale_sec=stale_sec)
 
     if up_shm is not None:
         uplink_enabled = bool(up_shm.get("uplink_enabled", False))
         uplink_connected = bool(up_shm.get("uplink_connected", False)) if uplink_enabled else False
         uplink_backlog = up_shm.get("uplink_backlog", up_stats["uplink_backlog"])
+        uplink_expired = up_shm.get("expired", up_stats["uplink_expired"])
         last_uplinked_at = up_shm.get("last_uplinked_at", up_stats["last_uplinked_at"])
     else:
         uplink_enabled = False
         uplink_connected = False
         uplink_backlog = up_stats["uplink_backlog"]
+        uplink_expired = up_stats["uplink_expired"]
         last_uplinked_at = up_stats["last_uplinked_at"]
 
     return {
@@ -93,5 +104,6 @@ def build_gateway_status(
         "uplink_enabled": uplink_enabled,
         "uplink_connected": uplink_connected,
         "uplink_backlog": uplink_backlog,
+        "expired": uplink_expired,
         "last_uplinked_at": last_uplinked_at,
     }
