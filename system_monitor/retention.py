@@ -49,14 +49,6 @@ def resolve_storage_retention(st_cfg: dict) -> dict:
     snap_days = int(st_cfg.get("snapshot_retention_days", 7))
     snap_max_mb = float(st_cfg.get("snapshot_max_total_mb", 2000))
     db_warn_mb = float(st_cfg.get("db_warn_mb", 1024))
-    if event_days < snap_days:
-        logger.warning(
-            "storage.event_retention_days (%d) < snapshot_retention_days (%d); clamping event_retention_days to %d",
-            event_days,
-            snap_days,
-            snap_days,
-        )
-        event_days = snap_days
     return {
         "event_retention_days": event_days,
         "snapshot_retention_days": snap_days,

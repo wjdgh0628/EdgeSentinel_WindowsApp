@@ -21,6 +21,7 @@ from iot_gateway.mqtt_client import MqttClient
 from iot_gateway.sensors import SensorIngestor
 from iot_gateway.shm import write_json_atomic
 from iot_gateway.uplink import UplinkBridge
+from system_monitor.config_check import validate_config
 
 KST = timezone(timedelta(hours=9))
 UPLINK_SHM_PATH = Path("/dev/shm/edgesentinel/uplink.json")
@@ -164,11 +165,16 @@ class SensorInboxProcessor:
         return processed
 
 
-def main() -> int:
+def main(config_path: Path = ROOT / "config" / "config.yaml") -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     logger = logging.getLogger("edgesentinel.gateway")
 
-    cfg = load_config(ROOT / "config" / "config.yaml")
+    cfg = load_config(config_path)
+    cfg_errors = validate_config(cfg)
+    if cfg_errors:
+        for err in cfg_errors:
+            logger.error("Invalid config: %s", err)
+        return 2
     device_id = cfg.get("device_id", "orangepi-01")
     st_cfg = cfg.get("storage", {})
     mqtt_cfg = cfg.get("mqtt", {})

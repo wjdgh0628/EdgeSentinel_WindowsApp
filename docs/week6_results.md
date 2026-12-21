@@ -80,3 +80,21 @@
   4. 외부 LAN PC에서 `10.1.204.165:1883` 접속 불가(타임아웃), `10.1.204.165:1885` TCP 연결 후 익명 `CONNECT` → `CONNACK rc=5` 거부 (**통과**)
   5. 정상 계정 `sim_sensor.py --host 10.1.204.165 --port 1885 --username env-lan-01 --count 3` → `/api/sensors`에 `env-lan-01` 노출 및 `sensor_readings` **3건** 저장 확인 (**통과**)
   6. 정상 계정 `env-lan-01`로 타 센서 토픽(`edgesentinel/sensor/env-01/data`) 2건 발행 → ACL 차단으로 `env-01` `sensor_readings` 건수 불변(`39` → `39`) 확인 (**통과**)
+
+## Day 4: 의존성 고정·설정 검사·설치 스크립트·DB 백업·운영 문서 (2026-12-21)
+
+- **변경 요약:**
+  - `requirements.txt`: Orange Pi `pip freeze` 기준 백엔드 런타임(`starlette==1.7.0`, `pydantic==2.14.3`, `pydantic_core==2.50.4`, `anyio==4.16.0`, `h11==0.16.0` 등) 및 테스트 전용(`httpx==0.29.0`, `httpcore==1.0.9`, `certifi==2026.10.23`) 간접 의존성 고정
+  - `system_monitor/config_check.py`, `scripts/check_config.py`: 표준 라이브러리 전용 `validate_config(cfg)` 및 CLI(`0`/`2`) 구현 (`device_id`, 포트, 규칙 `op`/`min..max`/`hysteresis`/`cooldown_sec`/`repeat_sec`/중복 `rule_key`, 보존 일수 역전, LAN 개방 시 `token_env`, 업링크 `host`/`ca_certs` 검사)
+  - `iot_gateway/main.py`, `backend/main.py`, `system_monitor/main.py`, `deploy/edgesentinel-{gateway,monitor}.service`: 시작 시 `validate_config` 실패하면 종료 코드 `2` + `RestartPreventExitStatus=2` 적용 (Day 2 retention 자동 보정 제거)
+  - `scripts/backup_db.py`, `deploy/edgesentinel-backup.{service,timer}`: `mode=ro` + 온라인 `src.backup(dst)` + `PRAGMA integrity_check` + 2배 여유 공간 검사 + `--keep 7` 회전 + 1줄 JSON 출력, 매일 `03:30` 타이머 추가
+  - `scripts/install.sh`: 멱등 설치 스크립트(`--dry-run`, `--with-mosquitto`, `--with-journald`, `--no-enable`, `DESTDIR` 테스트 지원, 기존 `/etc/edgesentinel/*.env` 절대 보존)
+  - `docs/operations.md`, `README.md`: 처음 설치·업데이트·백업/복원·수동 `VACUUM`·로그·장애 대응 표 문서화 및 `README.md` 3장 간소화
+- **단위·통합 테스트:**
+  - 명령: `python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py tests/test_week5_backend.py tests/test_week5_integration.py tests/test_week6.py`
+  - 결과: **149/149 통과** *(신규 Day 4 테스트 `test_32`~`test_37` 6건 포함)*
+- **Orange Pi 실기기 짧은 검증 (`2026-12-21 15:09:12 ~ 15:09:15 KST`):**
+  1. `python3 scripts/check_config.py` → `OK` (종료 코드 `0`) (**통과**)
+  2. `sudo scripts/install.sh --dry-run` → `1차 실행`(유닛 백업·복사, `/etc/edgesentinel/` `700` 및 `uplink.env`/`backend.env` `600` 생성, `daemon-reload`, `enable`) → `2차 실행`(전 유닛 "변경 없음", `.env` 보존) (**통과**)
+  3. `sudo systemctl start edgesentinel-backup.service` → `data/backups/edgesentinel-20261221-150914.db` (`2,187,264` bytes, `141.2ms`, `pruned=0`) 생성 및 journald JSON 로그 확인, `systemctl list-timers`에 `edgesentinel-backup.timer` 활성 확인 (**통과**)
+  4. 설정 오류 복사본(`/tmp/bad_cfg.yaml`, `op: ==`) → `check_config.py` 종료 코드 `2` 확인 후 복사본 삭제 (**통과**)

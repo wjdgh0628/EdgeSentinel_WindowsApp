@@ -46,49 +46,26 @@ EdgeSentinel/
 ├── deploy/                # edgesentinel-{ai,monitor,recovery,gateway,backend}.service
 ├── config/config.yaml     # 단일 설정 파일
 ├── scripts/               # init_db, inspect_events, collect_calib, verify_npu_detector, verify_mqtt, sim_sensor, show_status
-├── tests/                 # 단위·통합 테스트(143개) + 실기기 통합 테스트(2개)
+├── tests/                 # 단위·통합 테스트(149개) + 실기기 통합 테스트(2개)
 ├── docs/                  # api.md, mqtt_topics.md, model_card.md, week2~5_results.md
 └── requirements.txt
 ```
 
-## 3. systemd 서비스 설치 및 운영
+## 3. 설치 및 실행
+
+상세한 처음 설치·업데이트·백업·복원·장애 대응 절차는 [docs/operations.md](docs/operations.md)를 참고하세요.
 
 ```bash
-# 서비스 파일 설치 및 자동 시작 등록
-sudo cp deploy/*.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now edgesentinel-ai edgesentinel-monitor edgesentinel-recovery edgesentinel-gateway edgesentinel-backend
+# 1. 설정 검사 및 서비스·타이머·환경변수 템플릿 설치 (멱등)
+python3 scripts/check_config.py
+sudo scripts/install.sh --with-mosquitto --with-journald
 
-# 상태 및 로그 확인
-systemctl status edgesentinel-ai edgesentinel-monitor edgesentinel-recovery edgesentinel-gateway edgesentinel-backend
-journalctl -u edgesentinel-ai -f
-
-# 통합 시스템 상태 확인 (브로커/모니터 무관하게 /dev/shm에서 직접 합산)
+# 2. 서비스 시작 및 통합 상태 확인
+sudo systemctl start edgesentinel-gateway edgesentinel-backend edgesentinel-monitor edgesentinel-ai edgesentinel-recovery edgesentinel-backup.timer
 python3 scripts/show_status.py
-python3 scripts/show_status.py --json
-
-# 시스템 지표·상태·복구 이벤트 구독
-mosquitto_sub -h 127.0.0.1 -t 'edgesentinel/system/#' -v
-
-# 재시작 한도 초과 시 리셋
-sudo systemctl reset-failed edgesentinel-ai && sudo systemctl start edgesentinel-ai
 ```
 
-*(참고: 수동으로 `python3 ai_engine/main.py`를 실행할 때는 카메라 충돌 방지를 위해 먼저 `sudo systemctl stop edgesentinel-ai`로 서비스를 중지하세요.)*
-
-### 업링크 인증 환경변수 (`/etc/edgesentinel/uplink.env`)
-
-`config/config.yaml`에는 비밀번호를 평문으로 적지 않고 `password_env` 이름만 지정합니다. 상위 브로커 인증이 필요하면 아래 파일을 생성해 권한을 제한하세요:
-
-```bash
-sudo mkdir -p /etc/edgesentinel
-echo 'EDGESENTINEL_UPLINK_PASSWORD=your-secret' | sudo tee /etc/edgesentinel/uplink.env >/dev/null
-sudo chmod 600 /etc/edgesentinel/uplink.env
-sudo systemctl restart edgesentinel-gateway
-```
-
-*(참고: 업링크를 처음 켜면 그동안 쌓인 이벤트가 `max_per_sec`(기본 10건/초) 속도로 순차 전송됩니다.)*
-
+*(참고: 업링크·백엔드 LAN 개방 시 `/etc/edgesentinel/uplink.env`, `/etc/edgesentinel/backend.env`(권한 `600`)를 채운 뒤 해당 서비스를 재시작하세요. 수동으로 `python3 ai_engine/main.py`를 실행할 때는 먼저 `sudo systemctl stop edgesentinel-ai`로 중지하세요.)*
 
 ### 외부 센서 시뮬레이터 (`scripts/sim_sensor.py`)
 
@@ -133,16 +110,20 @@ ssh -L 8000:127.0.0.1:8000 orangepi@<ORANGEPI_IP>
 ## 4. 테스트 실행
 
 ```bash
-# 단위·통합 테스트 (Mock 기반 — 143/143 통과)
+# 단위·통합 테스트 (Mock 기반 — 149/149 통과)
 python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py tests/test_week5_backend.py tests/test_week5_integration.py tests/test_week6.py -v
 
 # 실기기 통합 테스트 (서비스 중지 상태에서 실행)
 python3 -m unittest tests/test_hardware_integration.py -v
 ```
 
+*(팁: `paho-mqtt==1.5.1` pip 빌드가 실패하는 환경에서는 sdist 압축을 푼 뒤 `PYTHONPATH=/path/to/paho-mqtt-1.5.1/src python3 -m unittest ...`로 실행할 수 있습니다.)*
+
 ## 5. 상세 문서
 
-- Read-Only REST API 명세: [docs/api.md · [네트워크/센서 보안](docs/security.md)](docs/api.md)
+- 설치·백업·운영 가이드: [docs/operations.md](docs/operations.md)
+- 네트워크 및 LAN 센서 보안: [docs/security.md](docs/security.md)
+- Read-Only REST API 명세: [docs/api.md](docs/api.md)
 - MQTT 토픽 및 JSON 스키마: [docs/mqtt_topics.md](docs/mqtt_topics.md)
 - YOLO26n 모델 카드 및 양자화 비교: [docs/model_card.md](docs/model_card.md)
 - 2주차 실측 결과 (30분 연속 실행 포함): [docs/week2_results.md](docs/week2_results.md)

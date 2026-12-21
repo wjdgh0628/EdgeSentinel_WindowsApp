@@ -632,15 +632,13 @@ class TestWeek6Day2Lifecycle(unittest.TestCase):
             h.close()
             root_logger.removeHandler(h)
 
-    def test_25_event_retention_days_clamped_to_snapshot_retention_days(self):
+    def test_25_resolve_storage_retention_returns_configured_values(self):
         from system_monitor.retention import resolve_storage_retention
 
-        res = resolve_storage_retention({"event_retention_days": 3, "snapshot_retention_days": 7})
-        self.assertEqual(res["event_retention_days"], 7)
+        res = resolve_storage_retention({"event_retention_days": 30, "snapshot_retention_days": 7, "db_warn_mb": 512})
+        self.assertEqual(res["event_retention_days"], 30)
         self.assertEqual(res["snapshot_retention_days"], 7)
-
-        res2 = resolve_storage_retention({"event_retention_days": 30, "snapshot_retention_days": 7})
-        self.assertEqual(res2["event_retention_days"], 30)
+        self.assertEqual(res["db_warn_mb"], 512.0)
 
     @unittest.skipUnless(HAS_FASTAPI, "fastapi/httpx not installed")
     def test_26_backend_stats_uplink_backlog_and_expired_readonly(self):
@@ -774,6 +772,186 @@ class TestWeek6Day3LanSensorSecurity(unittest.TestCase):
         args3 = parse_args([])
         self.assertEqual(args3.sensor_id, "env-01")
         self.assertIsNone(resolve_password(args3, env={"EDGESENTINEL_SENSOR_PASSWORD": "ignored"}))
+
+
+
+
+class TestWeek6Day4OpsAndPackaging(unittest.TestCase):
+    ROOT = Path(__file__).resolve().parents[1]
+
+    def _base_cfg(self):
+        import yaml
+
+        return yaml.safe_load((self.ROOT / "config" / "config.yaml").read_text(encoding="utf-8"))
+
+    def test_32_validate_config_current_ok_and_all_error_rules(self):
+        import copy
+        from system_monitor.config_check import validate_config
+
+        base = self._base_cfg()
+        self.assertEqual(validate_config(base), [])
+
+        # op ==
+        c = copy.deepcopy(base)
+        c["sensors"]["rules"][0]["op"] = "=="
+        self.assertTrue(validate_config(c))
+
+        # out-of-range value
+        c = copy.deepcopy(base)
+        c["sensors"]["rules"][0]["value"] = 999
+        self.assertTrue(validate_config(c))
+
+        # negative hysteresis
+        c = copy.deepcopy(base)
+        c["sensors"]["rules"][0]["hysteresis"] = -1.0
+        self.assertTrue(validate_config(c))
+
+        # duplicate rule_key
+        c = copy.deepcopy(base)
+        c["sensors"]["rules"].append(dict(c["sensors"]["rules"][0]))
+        self.assertTrue(validate_config(c))
+
+        # retention days inversion
+        c = copy.deepcopy(base)
+        c["storage"]["event_retention_days"] = 3
+        c["storage"]["snapshot_retention_days"] = 7
+        self.assertTrue(validate_config(c))
+
+        # LAN open without token_env
+        c = copy.deepcopy(base)
+        c["backend"]["host"] = "0.0.0.0"
+        c["backend"]["token_env"] = ""
+        self.assertTrue(validate_config(c))
+
+        # invalid port
+        c = copy.deepcopy(base)
+        c["mqtt"]["port"] = 70000
+        self.assertTrue(validate_config(c))
+
+        # invalid device_id
+        c = copy.deepcopy(base)
+        c["device_id"] = "bad/id!"
+        self.assertTrue(validate_config(c))
+
+    def test_33_check_config_cli_exit_codes(self):
+        import yaml
+        from scripts.check_config import main as check_main
+
+        self.assertEqual(check_main(["--config", str(self.ROOT / "config" / "config.yaml")]), 0)
+
+        with tempfile.TemporaryDirectory() as td:
+            bad_cfg = self._base_cfg()
+            bad_cfg["sensors"]["rules"][0]["op"] = "=="
+            bad_path = Path(td) / "bad.yaml"
+            bad_path.write_text(yaml.safe_dump(bad_cfg), encoding="utf-8")
+            self.assertEqual(check_main(["--config", str(bad_path)]), 2)
+
+    def test_34_services_exit_2_on_invalid_config(self):
+        import yaml
+        from backend.main import main as backend_main
+        from iot_gateway.main import main as gateway_main
+        from system_monitor.main import main as monitor_main
+
+        with tempfile.TemporaryDirectory() as td:
+            bad_cfg = self._base_cfg()
+            bad_cfg["device_id"] = ""
+            bad_path = Path(td) / "bad.yaml"
+            bad_path.write_text(yaml.safe_dump(bad_cfg), encoding="utf-8")
+
+            self.assertEqual(gateway_main(config_path=bad_path), 2)
+            self.assertEqual(monitor_main(config_path=bad_path), 2)
+            self.assertEqual(backend_main(config_path=bad_path), 2)
+
+    def test_35_backup_db_online_wal_keep_and_space_guard(self):
+        from scripts.backup_db import backup_database
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            db_path = root / "edgesentinel.db"
+            dest_dir = root / "backups"
+            repo = EventRepository(db_path)
+            for i in range(3):
+                ev = Event(
+                    event_id=f"bk-{i}",
+                    event_type="person_detected",
+                    class_name="person",
+                    confidence=0.9,
+                    bbox=[0, 0, 10, 10],
+                    camera_id="cam-01",
+                    captured_at=f"2026-12-21T10:00:0{i}.000+09:00",
+                    inference_ms=50.0,
+                )
+                repo.save(ev)
+
+            # Open another WAL writer with an uncommitted INSERT
+            writer = sqlite3.connect(str(db_path), isolation_level=None)
+            writer.execute("BEGIN IMMEDIATE")
+            writer.execute(
+                "INSERT INTO events (event_id, event_type, class_name, confidence, bbox_json, camera_id, captured_at, source) "
+                "VALUES ('bk-uncommitted', 'person_detected', 'person', 0.9, '[]', 'cam-01', '2026-12-21T10:01:00.000+09:00', 'camera')"
+            )
+            try:
+                t0 = datetime(2026, 12, 21, 3, 30, 0, tzinfo=KST)
+                r1 = backup_database(db_path, dest_dir, keep=2, now_dt=t0)
+                chk = sqlite3.connect(r1["path"])
+                self.assertEqual(chk.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+                self.assertEqual(chk.execute("SELECT COUNT(*) FROM events").fetchone()[0], 3)
+                chk.close()
+            finally:
+                writer.execute("ROLLBACK")
+                writer.close()
+
+            # 3 total backups with keep=2 -> only 2 remain
+            backup_database(db_path, dest_dir, keep=2, now_dt=t0 + timedelta(seconds=10))
+            r3 = backup_database(db_path, dest_dir, keep=2, now_dt=t0 + timedelta(seconds=20))
+            self.assertEqual(r3["pruned"], 1)
+            self.assertEqual(len(list(dest_dir.glob("edgesentinel-*.db"))), 2)
+
+            # Insufficient free space -> error
+            with self.assertRaises(RuntimeError):
+                backup_database(db_path, dest_dir, keep=2, now_dt=t0 + timedelta(seconds=30), free_bytes_fn=lambda _: 10)
+
+    def test_36_install_sh_syntax_idempotency_and_env_preservation(self):
+        import os
+        import subprocess
+
+        script = str(self.ROOT / "scripts" / "install.sh")
+        chk = subprocess.run(["bash", "-n", script], capture_output=True, text=True)
+        self.assertEqual(chk.returncode, 0, chk.stderr)
+
+        with tempfile.TemporaryDirectory() as td:
+            env = dict(os.environ)
+            env["DESTDIR"] = td
+            # Dry run
+            dr = subprocess.run(["bash", script, "--dry-run"], env=env, capture_output=True, text=True)
+            self.assertEqual(dr.returncode, 0, dr.stderr)
+            self.assertFalse((Path(td) / "etc" / "systemd" / "system").exists())
+
+            # First real run into DESTDIR
+            r1 = subprocess.run(["bash", script, "--with-mosquitto", "--with-journald"], env=env, capture_output=True, text=True)
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            be_env = Path(td) / "etc" / "edgesentinel" / "backend.env"
+            self.assertTrue(be_env.is_file())
+            be_env.write_text("EDGESENTINEL_BACKEND_TOKEN=my-secret-token-123456\n", encoding="utf-8")
+
+            # Second run -> idempotent ("변경 없음") and preserves backend.env
+            r2 = subprocess.run(["bash", script, "--with-mosquitto", "--with-journald"], env=env, capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertIn("변경 없음", r2.stdout)
+            self.assertEqual(be_env.read_text(encoding="utf-8"), "EDGESENTINEL_BACKEND_TOKEN=my-secret-token-123456\n")
+
+    def test_37_service_files_restart_prevent_and_timer_keys(self):
+        for name in (
+            "edgesentinel-gateway.service",
+            "edgesentinel-monitor.service",
+            "edgesentinel-backend.service",
+        ):
+            content = (self.ROOT / "deploy" / name).read_text(encoding="utf-8")
+            self.assertIn("RestartPreventExitStatus=2", content, f"Missing RestartPreventExitStatus=2 in {name}")
+
+        timer_txt = (self.ROOT / "deploy" / "edgesentinel-backup.timer").read_text(encoding="utf-8")
+        for key in ("OnCalendar=", "Persistent=true", "RandomizedDelaySec=", "WantedBy=timers.target"):
+            self.assertIn(key, timer_txt)
 
 
 if __name__ == "__main__":

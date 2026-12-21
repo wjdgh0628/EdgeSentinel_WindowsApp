@@ -8,6 +8,7 @@ WorkingDirectory=/home/orangepi/EdgeSentinel
 ExecStart=/usr/bin/python3 system_monitor/main.py
 Restart=on-failure
 RestartSec=5
+RestartPreventExitStatus=2
 
 [Install]
 WantedBy=multi-user.target

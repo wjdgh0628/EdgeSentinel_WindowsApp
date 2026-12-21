@@ -1,0 +1,10 @@
+[Unit]
+Description=EdgeSentinel SQLite Online Backup
+
+[Service]
+Type=oneshot
+User=orangepi
+WorkingDirectory=/home/orangepi/EdgeSentinel
+ExecStart=/usr/bin/python3 scripts/backup_db.py
+Nice=10
+IOSchedulingClass=idle

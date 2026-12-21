@@ -24,6 +24,7 @@ from system_monitor.diagnostics import (
     check_mqtt,
     check_sensors,
 )
+from system_monitor.config_check import validate_config
 from system_monitor.health import evaluate, read_heartbeat
 from system_monitor.metrics import collect, read_cpu_times
 from system_monitor.retention import cleanup_snapshots, db_size_mb, remove_snapshot_files, resolve_storage_retention
@@ -47,9 +48,14 @@ def load_monitor_config(config_path: Path) -> Dict[str, Any]:
         return {}
 
 
-def main() -> None:
+def main(config_path: Path = ROOT / "config" / "config.yaml") -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
-    cfg = load_monitor_config(ROOT / "config" / "config.yaml")
+    cfg = load_monitor_config(config_path)
+    cfg_errors = validate_config(cfg)
+    if cfg_errors:
+        for err in cfg_errors:
+            logging.error("Invalid config: %s", err)
+        return 2
     camera_index = int(cfg.get("camera", {}).get("device_index", 0))
     npu_cli_interval = float(cfg.get("monitor", {}).get("npu_cli_interval_sec", DEFAULT_NPU_CLI_INTERVAL_SEC))
     sensor_retention_days = int(cfg.get("sensors", {}).get("retention_days", 30))
@@ -209,4 +215,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
