@@ -46,8 +46,8 @@ EdgeSentinel/
 ├── deploy/                # 서비스 5종 + backup.{service,timer}, mosquitto/, journald/
 ├── config/config.yaml     # 단일 설정 파일
 ├── scripts/               # install.sh, check_config.py, backup_db.py, sensor_user.sh, sim_sensor.py, show_status.py 등
-├── tests/                 # 단위·통합 테스트(155개) + 실기기 통합 테스트(2개)
-├── docs/                  # operations.md, security.md, api.md, mqtt_topics.md, model_card.md, week2~6_results.md
+├── tests/                 # 단위·통합 테스트(167개) + 실기기 통합 테스트(2개)
+├── docs/                  # operations.md, security.md, api.md, mqtt_topics.md, model_card.md, week2~7_results.md
 └── requirements.txt
 ```
 
@@ -110,8 +110,8 @@ ssh -L 8000:127.0.0.1:8000 orangepi@<ORANGEPI_IP>
 ## 4. 테스트 실행
 
 ```bash
-# 단위·통합 테스트 (Mock 기반 — 155/155 통과)
-python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py tests/test_week5_backend.py tests/test_week5_integration.py tests/test_week6.py tests/test_week6_integration.py -v
+# 단위·통합 테스트 (Mock 기반 — 167/167 통과)
+python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py tests/test_week5_backend.py tests/test_week5_integration.py tests/test_week6.py tests/test_week6_integration.py tests/test_week7.py -v
 
 # 실기기 통합 테스트 (서비스 중지 상태에서 실행)
 python3 -m unittest tests/test_hardware_integration.py -v
@@ -131,3 +131,4 @@ python3 -m unittest tests/test_hardware_integration.py -v
 - 4주차 진행 및 검증 결과: [docs/week4_results.md](docs/week4_results.md)
 - 5주차 통합 운영 및 검증 결과: [docs/week5_results.md](docs/week5_results.md)
 - 6주차 운영·보안 마무리 결과: [docs/week6_results.md](docs/week6_results.md)
+- 7주차 객체 추적·구역·라인 분석 결과: [docs/week7_results.md](docs/week7_results.md)

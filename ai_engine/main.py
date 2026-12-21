@@ -19,6 +19,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from ai_engine.camera import CameraManager
 from ai_engine.detector import Detection
 from ai_engine.npu_adapter import NpuDetector
+from analytics.tracker import IouTracker
 from database.event_repository import EventRepository
 from event_manager.event_filter import EventFilter
 from event_manager.event_manager import EventManager, event_type_for_classes
@@ -225,6 +226,22 @@ def main() -> int:
             qos=mqtt_cfg.get("qos", 1),
         )
 
+    event_mode = str(ev_cfg.get("mode", "track"))
+    if event_mode not in ("track", "filter"):
+        logger.error("Invalid events.mode: %r (expected 'track' or 'filter')", event_mode)
+        return 2
+
+    an_cfg = cfg.get("analytics") if isinstance(cfg.get("analytics"), dict) else {}
+    tr_cfg = an_cfg.get("tracker") if isinstance(an_cfg.get("tracker"), dict) else {}
+    tracker: Optional[IouTracker] = None
+    if event_mode == "track":
+        tracker = IouTracker(
+            iou_threshold=float(tr_cfg.get("iou_threshold", 0.3)),
+            max_center_dist_ratio=float(tr_cfg.get("max_center_dist_ratio", 0.5)),
+            min_hits=int(tr_cfg.get("min_hits", 3)),
+            max_missed_sec=float(tr_cfg.get("max_missed_sec", 1.0)),
+        )
+
     events = EventManager(
         cam_cfg.get("id", "cam-01"),
         EventFilter(ev_cfg.get("cooldown_sec", 10.0), ev_cfg.get("iou_threshold", 0.3)),
@@ -255,6 +272,7 @@ def main() -> int:
     error_count = 0
     published_count = 0
     total_infer_ms = 0.0
+    total_analytics_ms = 0.0
     last_publish_ts = 0.0
     last_resend_ts = 0.0
     npu_verified = False
@@ -339,7 +357,19 @@ def main() -> int:
                     break
                 npu_verified = True
 
-            for event in events.process(detections, detector.last_inference_ms):
+            if tracker is not None:
+                t0_an = time.perf_counter()
+                confirmed_tracks = tracker.update(detections, now=last_frame)
+                total_analytics_ms += (time.perf_counter() - t0_an) * 1000.0
+                new_events = events.process_tracks(
+                    confirmed_tracks,
+                    detector.last_inference_ms,
+                    now_mono=last_frame,
+                )
+            else:
+                new_events = events.process(detections, detector.last_inference_ms)
+
+            for event in new_events:
                 event.snapshot_path = snapshots.save(frame, event.event_id, event.captured_at)
                 if not repo.save(event):
                     spool.add(event)
@@ -383,12 +413,17 @@ def main() -> int:
         spool.flush(repo)
         elapsed = max(0.001, time.monotonic() - start_ts)
         avg_ms = (total_infer_ms / frame_count) if frame_count else 0.0
+        avg_an_ms = (total_analytics_ms / frame_count) if frame_count else 0.0
+        tracks_created = tracker.tracks_created if tracker is not None else 0
         logger.info(
-            "Pipeline summary: elapsed=%.1fs, frames=%d (%.1f fps), avg_infer=%.2fms, queued_detection_mqtt=%d, errors=%d, camera_stats=%s",
+            "Pipeline summary: elapsed=%.1fs, frames=%d (%.1f fps), avg_infer=%.2fms, avg_analytics=%.2fms, tracks_created=%d, mode=%s, queued_detection_mqtt=%d, errors=%d, camera_stats=%s",
             elapsed,
             frame_count,
             frame_count / elapsed,
             avg_ms,
+            avg_an_ms,
+            tracks_created,
+            event_mode,
             published_count,
             error_count,
             camera.get_stats(),

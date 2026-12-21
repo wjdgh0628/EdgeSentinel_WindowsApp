@@ -19,6 +19,7 @@ detector:
   target_classes: null
 
 events:
+  mode: "track"
   min_confidence: 0.5
   classes: ["person", "bicycle", "car"]
   class_thresholds:
@@ -99,3 +100,10 @@ backend:
   shm_dir: "/dev/shm/edgesentinel"
   status_stale_sec: 30
   max_page_size: 200
+
+analytics:
+  tracker:
+    iou_threshold: 0.3
+    max_center_dist_ratio: 0.5
+    min_hits: 3
+    max_missed_sec: 1.0

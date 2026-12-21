@@ -130,4 +130,26 @@ def validate_config(cfg: Any) -> List[str]:
         if not isinstance(token_env, str) or not token_env.strip():
             errors.append(f"backend.token_env must be non-empty when backend.host is non-local ({be_host!r})")
 
+
+    # 7. Events mode & analytics.tracker
+    ev_cfg = cfg.get("events") if isinstance(cfg.get("events"), dict) else {}
+    ev_mode = ev_cfg.get("mode", "track")
+    if ev_mode not in ("track", "filter"):
+        errors.append(f"events.mode invalid: {ev_mode!r} (allowed: 'track', 'filter')")
+
+    an_cfg = cfg.get("analytics") if isinstance(cfg.get("analytics"), dict) else {}
+    tr_cfg = an_cfg.get("tracker") if isinstance(an_cfg.get("tracker"), dict) else {}
+    iou_th = tr_cfg.get("iou_threshold", 0.3)
+    if not _is_number(iou_th) or not (0.0 <= iou_th <= 1.0):
+        errors.append(f"analytics.tracker.iou_threshold invalid: {iou_th!r} (expected 0..1)")
+    dist_ratio = tr_cfg.get("max_center_dist_ratio", 0.5)
+    if not _is_number(dist_ratio) or dist_ratio <= 0:
+        errors.append(f"analytics.tracker.max_center_dist_ratio invalid: {dist_ratio!r} (expected > 0)")
+    min_hits = tr_cfg.get("min_hits", 3)
+    if not (isinstance(min_hits, int) and not isinstance(min_hits, bool) and min_hits >= 1):
+        errors.append(f"analytics.tracker.min_hits invalid: {min_hits!r} (expected integer >= 1)")
+    max_missed = tr_cfg.get("max_missed_sec", 1.0)
+    if not _is_number(max_missed) or max_missed <= 0:
+        errors.append(f"analytics.tracker.max_missed_sec invalid: {max_missed!r} (expected > 0)")
+
     return errors

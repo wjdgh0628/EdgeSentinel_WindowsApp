@@ -1,4 +1,5 @@
 import logging
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Iterable, List, Optional
@@ -89,5 +90,61 @@ class EventManager:
             )
             logger.info("Event created %s (%s %.2f)", event.event_id, event.class_name, event.confidence)
             events.append(event)
+        self.created_count += len(events)
+        return events
+
+    def process_tracks(
+        self,
+        tracks: Iterable[object],
+        inference_ms: float,
+        now_mono: Optional[float] = None,
+        now_dt: Optional[datetime] = None,
+    ) -> List[Event]:
+        ref_mono = float(time.monotonic() if now_mono is None else now_mono)
+        ref_dt = now_dt if now_dt is not None else datetime.now(KST)
+        if ref_dt.tzinfo is None:
+            ref_dt = ref_dt.replace(tzinfo=KST)
+        ref_kst = ref_dt.astimezone(KST)
+        captured_at = ref_kst.isoformat(timespec="milliseconds")
+
+        events: List[Event] = []
+        for tr in tracks:
+            cls_name = tr.class_name
+            if self.classes is not None and cls_name not in self.classes:
+                continue
+            if not tr.confirmed:
+                continue
+            if tr.meta.get("detected_event_id"):
+                self.suppressed_count += 1
+                continue
+            if tr.best_confidence < self.threshold_for(cls_name):
+                continue
+
+            age_sec = max(0.0, ref_mono - float(tr.first_seen))
+            first_seen_at = (ref_kst - timedelta(seconds=age_sec)).isoformat(timespec="milliseconds")
+            event = Event(
+                event_id=str(uuid.uuid4()),
+                event_type=event_type_for(cls_name),
+                class_name=cls_name,
+                confidence=float(tr.best_confidence),
+                bbox=list(tr.bbox),
+                camera_id=self.camera_id,
+                captured_at=captured_at,
+                inference_ms=round(float(inference_ms), 2),
+                details={
+                    "track_id": int(tr.track_id),
+                    "first_seen_at": first_seen_at,
+                },
+            )
+            tr.meta["detected_event_id"] = event.event_id
+            logger.info(
+                "Event created %s (%s %.2f track_id=%d)",
+                event.event_id,
+                event.class_name,
+                event.confidence,
+                tr.track_id,
+            )
+            events.append(event)
+
         self.created_count += len(events)
         return events

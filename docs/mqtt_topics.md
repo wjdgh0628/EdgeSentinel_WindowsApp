@@ -355,3 +355,16 @@
 - **저장소·정리 상태 (`health.json` / `system_status.components.storage`):**
   - `storage.db_size_mb`: SQLite DB 파일과 `-wal` 파일 크기 합(MB, 소수 1자리). `storage.db_warn_mb`(기본 `1024`) 초과 시 `warnings`에 `db_size_high` 추가(`overall` 불변).
   - `storage.last_cleanup`: 최근 10분 정리 주기 결과 `{"at", "events_deleted", "readings_deleted", "snapshots_deleted"}`.
+
+### 추적 기반 카메라 이벤트 `details` 및 `events.mode` (7주차 Day 1)
+
+- `config/config.yaml`의 `events.mode`가 `"track"`(기본값)이면 `IouTracker`로 확정된 객체당 1회만 `person_detected`/`vehicle_detected`/`object_detected` 이벤트를 생성합니다(`schema_version: 1` 유지).
+- `"track"` 모드의 카메라 이벤트는 `details`에 아래 필드를 포함합니다(`"filter"` 모드는 기존처럼 `details: null`):
+```json
+{
+  "details": {
+    "track_id": 1,
+    "first_seen_at": "2026-12-21T16:00:00.123+09:00"
+  }
+}
+```
