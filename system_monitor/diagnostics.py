@@ -3,6 +3,7 @@ import logging
 import shutil
 import subprocess
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
@@ -179,13 +180,36 @@ def aggregate_health(
 
 def check_sensors(
     shm_path: Path = Path("/dev/shm/edgesentinel/sensors.json"),
+    stale_sec: float = 60.0,
+    grace_sec: float = 30.0,
+    now_dt: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """Summarize sensor freshness from gateway's /dev/shm/edgesentinel/sensors.json."""
     try:
         data = json.loads(Path(shm_path).read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
         return {"status": "none"}
-    sensors = data.get("sensors") if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return {"status": "none"}
+
+    ts_raw = data.get("timestamp")
+    if isinstance(ts_raw, str) and ts_raw.strip():
+        try:
+            kst = timezone(timedelta(hours=9))
+            ts_dt = datetime.fromisoformat(ts_raw.strip())
+            if ts_dt.tzinfo is None:
+                ts_dt = ts_dt.replace(tzinfo=kst)
+            ref = now_dt if now_dt is not None else datetime.now(kst)
+            if ref.tzinfo is None:
+                ref = ref.replace(tzinfo=kst)
+            if (ref.astimezone(timezone.utc) - ts_dt.astimezone(timezone.utc)).total_seconds() > (
+                float(stale_sec) + float(grace_sec)
+            ):
+                return {"status": "gateway_stale"}
+        except ValueError:
+            pass
+
+    sensors = data.get("sensors")
     if not isinstance(sensors, dict) or not sensors:
         return {"status": "none"}
     stale_ids = sorted(

@@ -50,6 +50,7 @@ def main() -> None:
     camera_index = int(cfg.get("camera", {}).get("device_index", 0))
     npu_cli_interval = float(cfg.get("monitor", {}).get("npu_cli_interval_sec", DEFAULT_NPU_CLI_INTERVAL_SEC))
     sensor_retention_days = int(cfg.get("sensors", {}).get("retention_days", 30))
+    sensor_stale_sec = float(cfg.get("sensors", {}).get("stale_sec", 60.0))
 
     st_cfg = cfg.get("storage", {})
     repo = EventRepository(
@@ -82,7 +83,7 @@ def main() -> None:
         npu_diag = npu_checker.check()
         cam_diag = check_camera(device_index=camera_index, hb=hb, now=now_mono)
         mqtt_diag = check_mqtt(mqtt)
-        sensors_diag = check_sensors(SENSORS_SHM_PATH)
+        sensors_diag = check_sensors(SENSORS_SHM_PATH, stale_sec=sensor_stale_sec)
         overall = aggregate_health(ai_status, metrics["disk_percent"], npu_diag, cam_diag, mqtt_diag)
 
         if mqtt_diag["status"] != prev_mqtt_status:

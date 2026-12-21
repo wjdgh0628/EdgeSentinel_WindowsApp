@@ -142,7 +142,7 @@ class SensorIngestor:
 
         self.rejected: Dict[str, int] = {}
         self.ts_replaced: int = 0
-        self.saved_readings: int = 0
+        self.saved: int = 0
         self.duplicate: int = 0
         self.db_failed: int = 0
         self.alerts_created: int = 0
@@ -150,6 +150,49 @@ class SensorIngestor:
         self._sensors: Dict[str, Dict[str, Any]] = {}
         self._rule_last_fired: Dict[Tuple[str, int], float] = {}
         self._reject_log_ts: Dict[str, float] = {}
+        self._restore_sensors()
+
+    def _restore_sensors(self) -> None:
+        if not hasattr(self.repo, "latest_readings"):
+            return
+        rows = self.repo.latest_readings()
+        if not rows:
+            return
+        now_mono = self._clock()
+        now_dt = self._wall_clock()
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=KST)
+        now_utc = now_dt.astimezone(timezone.utc)
+        for r in rows:
+            sid = r.get("sensor_id")
+            if not sid:
+                continue
+            recv_raw = r.get("received_at")
+            recv_utc = None
+            if isinstance(recv_raw, str) and recv_raw.strip():
+                s = recv_raw.strip()
+                try:
+                    recv_utc = datetime.strptime(s, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+                except ValueError:
+                    try:
+                        parsed = datetime.fromisoformat(s)
+                        recv_utc = (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+                    except ValueError:
+                        recv_utc = None
+            if recv_utc is not None:
+                age = max(0.0, (now_utc - recv_utc).total_seconds())
+                last_seen_str = recv_utc.astimezone(KST).isoformat(timespec="seconds")
+            else:
+                age = self.stale_sec + 1.0
+                last_seen_str = str(recv_raw or "")
+            self._sensors[sid] = {
+                "type": r.get("type"),
+                "value": float(r.get("value", 0.0)),
+                "unit": r.get("unit"),
+                "measured_at": r.get("measured_at"),
+                "last_seen": last_seen_str,
+                "_last_seen_mono": now_mono - age,
+            }
 
     def _log_reject(self, topic: str, reason: str, now_mono: float) -> None:
         key = _extract_topic_sensor_id(topic, self.cfg.get("topic", "edgesentinel/sensor/+/data")) or topic
@@ -198,7 +241,7 @@ class SensorIngestor:
 
         if reading["ts_replaced"]:
             self.ts_replaced += 1
-        self.saved_readings += 1
+        self.saved += 1
 
         sid = reading["sensor_id"]
         self._sensors[sid] = {
@@ -248,7 +291,12 @@ class SensorIngestor:
 
         return {"accepted": True, "reading": reading, "alerts": alerts}
 
-    def snapshot_status(self) -> Dict[str, Any]:
+    def snapshot_status(
+        self,
+        received: int = 0,
+        queue_dropped: int = 0,
+        inbox_backlog: Optional[int] = None,
+    ) -> Dict[str, Any]:
         now_mono = self._clock()
         now_dt = self._wall_clock()
         if now_dt.tzinfo is None:
@@ -264,9 +312,25 @@ class SensorIngestor:
                 "last_seen": info["last_seen"],
                 "stale": stale,
             }
+        if inbox_backlog is None:
+            inbox_backlog = self.repo.inbox_count() if hasattr(self.repo, "inbox_count") else 0
+        rejected_copy = dict(self.rejected)
+        rejected_total = sum(rejected_copy.values())
         return {
             "timestamp": now_dt.astimezone(KST).isoformat(timespec="seconds"),
             "sensors": sensors_out,
-            "rejected": dict(self.rejected),
+            "rejected": rejected_copy,
             "ts_replaced": self.ts_replaced,
+            "stats": {
+                "received": int(received),
+                "saved": self.saved,
+                "rejected": rejected_copy,
+                "rejected_total": int(rejected_total),
+                "duplicate": self.duplicate,
+                "db_failed": self.db_failed,
+                "queue_dropped": int(queue_dropped),
+                "alerts_created": self.alerts_created,
+                "ts_replaced": self.ts_replaced,
+                "inbox_backlog": int(inbox_backlog),
+            },
         }

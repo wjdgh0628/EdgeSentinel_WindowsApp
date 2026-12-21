@@ -448,7 +448,7 @@ class TestWeek4Sensors(unittest.TestCase):
             self.assertEqual(r["reason"], expected_reason)
 
         self.assertEqual(len(self.repo.readings("env-01")), 1)
-        self.assertEqual(ing.saved_readings, 1)
+        self.assertEqual(ing.saved, 1)
 
     def test_missing_ts_and_clock_skew_replaced(self):
         from datetime import datetime, timedelta, timezone
@@ -466,10 +466,10 @@ class TestWeek4Sensors(unittest.TestCase):
 
         # Clock skew > 300s (1 hour ahead)
         p2 = json.dumps({
-            "schema_version": 1, "sensor_id": "env-01", "type": "temperature",
+            "schema_version": 1, "sensor_id": "env-02", "type": "temperature",
             "value": 23.0, "unit": "C", "ts": "2026-12-21T11:00:00+09:00",
         })
-        r2 = ing.handle_message("edgesentinel/sensor/env-01/data", p2)
+        r2 = ing.handle_message("edgesentinel/sensor/env-02/data", p2)
         self.assertTrue(r2["accepted"])
         self.assertEqual(r2["reading"]["measured_at"], "2026-12-21T10:00:00.123+09:00")
         self.assertEqual(ing.ts_replaced, 2)
@@ -568,14 +568,14 @@ class TestWeek4Sensors(unittest.TestCase):
 
         # 2) Fresh -> ok
         write_json_atomic(shm_path, ing.snapshot_status())
-        self.assertEqual(check_sensors(shm_path), {"status": "ok", "count": 1})
+        self.assertEqual(check_sensors(shm_path, now_dt=now_dt), {"status": "ok", "count": 1})
 
         # 3) After stale_sec (61s) -> stale
         now_mono = 61.0
         snap = ing.snapshot_status()
         self.assertTrue(snap["sensors"]["env-01"]["stale"])
         write_json_atomic(shm_path, snap)
-        diag = check_sensors(shm_path)
+        diag = check_sensors(shm_path, now_dt=now_dt)
         self.assertEqual(diag, {"status": "stale", "stale": ["env-01"]})
 
         # Stale sensors must NOT escalate overall health status
@@ -632,7 +632,7 @@ class TestWeek4Sensors(unittest.TestCase):
         self.assertEqual(r_err["reason"], "database_error")
         self.assertEqual(r_err["alerts"], [])
         self.assertEqual(ing.db_failed, 1)
-        self.assertEqual(ing.saved_readings, 0)
+        self.assertEqual(ing.saved, 0)
         self.assertEqual(ing.alerts_created, 0)
         self.assertEqual(ing.snapshot_status()["sensors"], {})
 
@@ -640,7 +640,7 @@ class TestWeek4Sensors(unittest.TestCase):
         r_ok = ing.handle_message("edgesentinel/sensor/env-01/data", payload)
         self.assertTrue(r_ok["accepted"])
         self.assertEqual(len(r_ok["alerts"]), 1)
-        self.assertEqual(ing.saved_readings, 1)
+        self.assertEqual(ing.saved, 1)
         self.assertIn("env-01", ing.snapshot_status()["sensors"])
 
     def test_inbox_persists_and_retries_after_db_error(self):
@@ -705,6 +705,142 @@ class TestWeek4Sensors(unittest.TestCase):
         proc.drain()
         self.assertEqual(len(proc.retry_deque), 0)
         self.assertEqual(proc.fallback_queue.qsize(), 0)
+
+
+    def test_duplicate_reading_ignored_and_single_alert(self):
+        from datetime import datetime, timedelta, timezone
+        from iot_gateway.sensors import SensorIngestor
+
+        kst = timezone(timedelta(hours=9))
+        fixed_dt = datetime(2026, 12, 21, 10, 0, 0, tzinfo=kst)
+        ing = SensorIngestor(self.repo, self.cfg, clock=lambda: 10.0, wall_clock=lambda: fixed_dt)
+        payload = json.dumps({
+            "schema_version": 1, "sensor_id": "env-01", "type": "temperature",
+            "value": 45.0, "unit": "C", "ts": "2026-12-21T10:00:00+09:00",
+        })
+
+        r1 = ing.handle_message("edgesentinel/sensor/env-01/data", payload)
+        self.assertTrue(r1["accepted"])
+        self.assertEqual(len(r1["alerts"]), 1)
+
+        r2 = ing.handle_message("edgesentinel/sensor/env-01/data", payload)
+        self.assertFalse(r2["accepted"])
+        self.assertEqual(r2["reason"], "duplicate")
+        self.assertEqual(r2["alerts"], [])
+        self.assertEqual(ing.saved, 1)
+        self.assertEqual(ing.duplicate, 1)
+        self.assertEqual(ing.alerts_created, 1)
+        self.assertEqual(len(self.repo.readings("env-01")), 1)
+
+    def test_migrate_deduplicates_existing_readings_and_is_idempotent(self):
+        from database.db import migrate
+
+        dup_db = Path(self.tmp.name) / "dup_legacy.db"
+        conn = sqlite3.connect(str(dup_db))
+        conn.executescript(
+            """
+            CREATE TABLE events (
+                event_id TEXT PRIMARY KEY, event_type TEXT NOT NULL, class_name TEXT NOT NULL,
+                confidence REAL NOT NULL, bbox_json TEXT NOT NULL, camera_id TEXT NOT NULL,
+                captured_at TEXT NOT NULL, inference_ms REAL, snapshot_path TEXT,
+                status TEXT NOT NULL DEFAULT 'new', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                mqtt_published_at TEXT
+            );
+            CREATE TABLE sensor_readings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, sensor_id TEXT NOT NULL, type TEXT NOT NULL,
+                value REAL NOT NULL, unit TEXT, measured_at TEXT NOT NULL,
+                received_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO sensor_readings (sensor_id, type, value, unit, measured_at)
+            VALUES ('env-01', 'temperature', 24.0, 'C', '2026-12-21T10:00:00.000+09:00'),
+                   ('env-01', 'temperature', 24.0, 'C', '2026-12-21T10:00:00.000+09:00'),
+                   ('env-01', 'temperature', 25.0, 'C', '2026-12-21T10:01:00.000+09:00');
+            """
+        )
+        conn.commit()
+        migrate(conn)
+        migrate(conn)  # idempotent second run
+        rows = conn.execute("SELECT id, value FROM sensor_readings ORDER BY id").fetchall()
+        indexes = {r[1] for r in conn.execute("PRAGMA index_list(sensor_readings)").fetchall()}
+        conn.close()
+
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0][0], 1)
+        self.assertIn("ux_sensor_reading", indexes)
+        self.assertIn("idx_sensor_measured", indexes)
+
+    def test_restart_restores_sensors_and_marks_old_stale(self):
+        from datetime import datetime, timedelta, timezone
+        from iot_gateway.sensors import SensorIngestor
+
+        kst = timezone(timedelta(hours=9))
+        now_dt = datetime(2026, 12, 21, 10, 5, 0, tzinfo=kst)
+        # Insert two readings with explicit UTC received_at (10s ago vs 120s ago)
+        fresh_utc = (now_dt - timedelta(seconds=10)).astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        old_utc = (now_dt - timedelta(seconds=120)).astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        with sqlite3.connect(str(self.db_path)) as conn:
+            conn.execute(
+                "INSERT INTO sensor_readings (sensor_id, type, value, unit, measured_at, received_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                ("env-fresh", "temperature", 24.0, "C", "2026-12-21T10:04:50.000+09:00", fresh_utc),
+            )
+            conn.execute(
+                "INSERT INTO sensor_readings (sensor_id, type, value, unit, measured_at, received_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                ("env-old", "temperature", 23.0, "C", "2026-12-21T10:03:00.000+09:00", old_utc),
+            )
+
+        restored = SensorIngestor(self.repo, self.cfg, clock=lambda: 500.0, wall_clock=lambda: now_dt)
+        snap = restored.snapshot_status(received=0, queue_dropped=0, inbox_backlog=0)
+        self.assertIn("env-fresh", snap["sensors"])
+        self.assertIn("env-old", snap["sensors"])
+        self.assertFalse(snap["sensors"]["env-fresh"]["stale"])
+        self.assertTrue(snap["sensors"]["env-old"]["stale"])
+        self.assertIn("stats", snap)
+        for key in (
+            "received", "saved", "rejected", "rejected_total",
+            "duplicate", "db_failed", "queue_dropped", "alerts_created",
+            "ts_replaced", "inbox_backlog",
+        ):
+            self.assertIn(key, snap["stats"])
+
+    def test_check_sensors_gateway_stale(self):
+        from datetime import datetime, timedelta, timezone
+        from iot_gateway.shm import write_json_atomic
+        from system_monitor.diagnostics import check_sensors
+
+        kst = timezone(timedelta(hours=9))
+        shm_path = Path(self.tmp.name) / "sensors_old.json"
+        write_json_atomic(
+            shm_path,
+            {
+                "timestamp": "2026-12-21T10:00:00+09:00",
+                "sensors": {"env-01": {"type": "temperature", "value": 24.0, "unit": "C", "stale": False}},
+            },
+        )
+        # 89s later (< 60 + 30) -> still ok
+        self.assertEqual(
+            check_sensors(shm_path, stale_sec=60.0, grace_sec=30.0, now_dt=datetime(2026, 12, 21, 10, 1, 29, tzinfo=kst)),
+            {"status": "ok", "count": 1},
+        )
+        # 91s later (> 60 + 30) -> gateway_stale
+        self.assertEqual(
+            check_sensors(shm_path, stale_sec=60.0, grace_sec=30.0, now_dt=datetime(2026, 12, 21, 10, 1, 31, tzinfo=kst)),
+            {"status": "gateway_stale"},
+        )
+
+    def test_batched_delete_readings_before_preserves_recent(self):
+        # 8 old readings (31 days ago) + 2 recent readings (1 day ago)
+        for i in range(8):
+            self.repo.save_reading("env-01", "temperature", 20.0 + i, "C", f"2026-11-20T10:00:0{i}.000+09:00")
+        self.repo.save_reading("env-01", "temperature", 25.0, "C", "2026-12-20T10:00:00.000+09:00")
+        self.repo.save_reading("env-02", "humidity", 55.0, "%", "2026-12-20T10:00:00.000+09:00")
+
+        deleted = self.repo.delete_readings_before("2026-11-21T00:00:00.000+09:00", batch_size=3)
+        self.assertEqual(deleted, 8)
+        latest = self.repo.latest_readings()
+        self.assertEqual(len(latest), 2)
+        self.assertEqual({r["sensor_id"] for r in latest}, {"env-01", "env-02"})
 
 
 if __name__ == "__main__":

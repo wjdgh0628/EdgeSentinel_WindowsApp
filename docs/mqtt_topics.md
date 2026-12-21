@@ -98,7 +98,7 @@
 
 - **`status` vs `ai_engine` 차이:**
   - `ai_engine`: heartbeat 기반 `evaluate()` 결과 그대로(`starting`/`ok`/`degraded`/`stalled`/`unknown`)를 나타냅니다.
-  - `status`: `ai_engine`과 `components`(`npu`, `camera`, `disk`, `mqtt`)를 종합한 전체 장치 상태입니다. `components.sensors`(`none` / `ok` / `stale`)는 정보용이며 `stale`이어도 전체 `status`를 `degraded`로 올리지 않습니다. `npu.status`가 `"unknown"`(CLI 미설치)인 경우에는 `degraded`로 올리지 않으며, 장치 노드 부재 또는 CLI 실패 시에만 `degraded`가 됩니다.
+  - `status`: `ai_engine`과 `components`(`npu`, `camera`, `disk`, `mqtt`)를 종합한 전체 장치 상태입니다. `components.sensors`(`none` / `ok` / `stale` / `gateway_stale`)는 정보용이며 `stale`·`gateway_stale`이어도 전체 `status`를 `degraded`로 올리지 않습니다. `npu.status`가 `"unknown"`(CLI 미설치)인 경우에는 `degraded`로 올리지 않으며, 장치 노드 부재 또는 CLI 실패 시에만 `degraded`가 됩니다.
 - `recovery_manager`는 `ai_engine` 루프 정지(`stalled`)일 때만 재시작을 수행하며, `npu`/`camera`/`disk`/`mqtt` 장애로 인한 `degraded` 상태에서는 불필요한 재시작을 하지 않습니다.
 - 브로커 장애 시 상태는 `/dev/shm` 파일(`/dev/shm/edgesentinel/health.json`, `/dev/shm/edgesentinel/gateway_status.json`)과 journal로 확인합니다.
 
@@ -209,3 +209,26 @@
 - 수집된 센서 없음: `{"status": "none"}`
 - 정상 수신 중: `{"status": "ok", "count": 2}`
 - `stale_sec`(60초) 초과 미수신: `{"status": "stale", "stale": ["env-01", "env-02"]}` *(전체 `status`는 `"ok"` 유지)*
+
+### 중복 정책 및 `ts` 필수 권장
+- **중복 기준:** `(sensor_id, type, measured_at)` 복합 유니크 인덱스(`ux_sensor_reading`) + `INSERT OR IGNORE`로 동일 측정값의 중복 저장 및 중복 알림을 방지합니다.
+- **`ts` 필수 권장 (한계):** `ts`가 누락되거나 `max_clock_skew_sec`(300초)를 초과해 게이트웨이 수신 시각으로 대체된 메시지는 재전송 시 수신 시각이 달라져 중복을 거르지 못합니다. **모든 외부 센서는 정확한 `ts` 필드를 반드시 포함해 발행해야 합니다.**
+
+### `/dev/shm/edgesentinel/sensors.json`의 `stats` 필드
+```json
+{
+  "received": 10,
+  "saved": 10,
+  "rejected": {},
+  "rejected_total": 0,
+  "duplicate": 0,
+  "db_failed": 0,
+  "queue_dropped": 0,
+  "alerts_created": 0,
+  "ts_replaced": 0,
+  "inbox_backlog": 0
+}
+```
+
+### `gateway_stale` 상태
+- `system_monitor`가 `/dev/shm/edgesentinel/sensors.json`의 `timestamp`를 확인해 `stale_sec + 30초`(기본 90초) 이상 갱신되지 않았으면 `components.sensors`를 `{"status": "gateway_stale"}`로 발행합니다. (전체 `status`는 기존처럼 변경하지 않음)

@@ -237,17 +237,26 @@ class EventRepository:
             logger.error("DB readings query failed for %s: %s", sensor_id, exc)
             return []
 
-    def delete_readings_before(self, cutoff_iso: str) -> int:
+    def delete_readings_before(self, cutoff_iso: str, batch_size: int = 5000) -> int:
+        total = 0
+        limit = max(1, int(batch_size))
         try:
-            with self._connect() as conn:
-                cur = conn.execute(
-                    "DELETE FROM sensor_readings WHERE measured_at < ?",
-                    (cutoff_iso,),
-                )
-            return int(cur.rowcount)
+            while True:
+                with self._connect() as conn:
+                    cur = conn.execute(
+                        "DELETE FROM sensor_readings WHERE id IN ("
+                        "    SELECT id FROM sensor_readings WHERE measured_at < ? LIMIT ?"
+                        ")",
+                        (cutoff_iso, limit),
+                    )
+                    deleted = int(cur.rowcount)
+                if deleted <= 0:
+                    break
+                total += deleted
+            return total
         except sqlite3.Error as exc:
-            logger.error("DB delete_readings_before failed: %s", exc)
-            return 0
+            logger.error("DB delete_readings_before failed after %d rows: %s", total, exc)
+            return total
 
     def inbox_put(self, topic: str, payload: str, received_at: str) -> bool:
         try:

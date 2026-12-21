@@ -64,3 +64,23 @@
   4. **Stale 감지 및 전체 health 유지 (`15:30:27 ~ 15:31:34 KST`):** 시뮬레이터 종료 후 60초 초과 경과 → `edgesentinel/system/health`에서 `components.sensors: {"status": "stale", "stale": ["env-01", "env-02"]}`, 전체 `status: "ok"`·`ai_engine: "ok"` 유지 확인 (**통과**)
   5. **상위 업링크 전달 (`15:32:08 ~ 15:32:23 KST`):** 2번 Mosquitto(`127.0.0.1:1884`) + `uplink.enabled: true`에서 `env-03` 스파이크 발행 → `edgesentinel/orangepi-01/ai/event`로 `event_type: "sensor_alert"`, `source: "sensor"` 수신, DB `mqtt_published_at=None`·`uplink_forwarded_at` 기록, `unpublished_count: 0` 확인 (**통과**)
   6. **Part 1 상위 브로커 45초+ 단절/복구 (`15:41:01 ~ 15:42:33 KST`):** `127.0.0.1:1884`를 50초간 중지(`15:41:09 ~ 15:41:59`)하는 동안 `env-08`·`env-09` 알림 적재 후 재시작 → 재연결 및 backlog `0` 소진, 수신 총 `28`건 / 고유 `28`건 / **중복 `event_id` 0건**, 게이트웨이 로그에 `PUBACK timeout` 경고 **0건** 확인 후 `uplink.enabled: false` 복원 (**통과**)
+
+## Day 4 보완: 저장 안정성 (2026-12-21)
+
+- **구현 요약 (커밋 `5cc2f66` + 후속 커밋):**
+  - **Part 1 (DB 저장 실패 처리):** `EventRepository.save_reading()`이 `"inserted"` / `"duplicate"` / `"error"` 3상태를 반환하도록 변경. `"error"`·`"duplicate"` 시 `_sensors` 상태·알림·`saved`를 갱신하지 않고 각각 `db_failed`·`duplicate` 카운트만 증가
+  - **Part 2 (DB 영속 Inbox + 세션 유지):** `paho-mqtt 1.5.1`은 QoS 1 PUBACK을 `on_message` 호출 전에 보내므로(수동 ACK 미지원), `sensor_inbox` 테이블을 추가해 콜백에서 즉시 `inbox_put()`으로 원본과 수신 시각(`received_at`, KST ms)을 영속화하고 실패 시 메모리 큐(`maxsize=1000`) fallback + `retry_deque` 재시도 처리. 로컬 MQTT 구독은 `clean_session=False`, 고정 client_id(`edgesentinel-gateway-local`)로 전환하고 종료 시 로컬 MQTT를 먼저 닫은 뒤 메모리 잔여 항목을 1회 flush
+  - **Part 3 (센서 통계 분리):** `saved_readings` → `saved`로 정리하고 `sensors.json`에 `stats`(`received`, `saved`, `rejected`, `rejected_total`, `duplicate`, `db_failed`, `queue_dropped`, `alerts_created`, `ts_replaced`, `inbox_backlog`) 추가
+  - **Part 4 (중복 정책·재시작 복원·`gateway_stale`):** `migrate()`에서 기존 중복 `sensor_readings`를 정리한 뒤 유니크 인덱스(`ux_sensor_reading`) 생성, `SensorIngestor.__init__`에서 `latest_readings()`로 센서 상태 및 UTC `received_at` 기반 경과 시간 복원, `check_sensors()`에서 `sensors.json` `timestamp`가 `stale_sec + 30초` 초과 시 `{"status": "gateway_stale"}` 반환(전체 health `status` 유지)
+  - **Part 5 (배치 보존 삭제):** `idx_sensor_measured` 인덱스 추가 및 `delete_readings_before()`를 5,000건 배치별 별도 트랜잭션 삭제로 전환. *(VACUUM은 수행하지 않음 — DB 파일 크기는 줄지 않지만 빈 페이지가 재사용되어 30일 이후 크기가 평탄해짐)*
+- **단위 테스트:**
+  - 명령: `python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py -v`
+  - 결과: **69/69 통과 (`0.253s`)**
+- **Orange Pi 실기기 짧은 검증 (`2026-12-21 09:42:11 ~ 09:46:17 KST`):**
+  1. **기본 수집 (`09:42:15 ~ 09:42:28 KST`):** `sim_sensor.py --count 10 --interval 1 --sensor-id env-p6-1` → `sensor_readings` `0 → 10`건, `sensors.json` `stats.received=10, saved=10, inbox_backlog=0` (**통과**)
+  2. **gateway 재시작 중 수집 & 상태 복원 (`09:42:28 ~ 09:42:44 KST`):** `edgesentinel-gateway` 중지 상태에서 `env-p6-2` 10건 발행 → 재시작 후 **10건 전부 저장**(`clean_session=False` 세션 유지), `sensors.json`에 기존 센서 11개 즉시 복원 확인 (**통과**)
+  3. **DB 쓰기 장애 (`09:42:44 ~ 09:43:13 KST`):** `BEGIN EXCLUSIVE` 25초 유지 중 `env-p6-3` 5건 발행 → `db_failed=3` 및 fallback/retry 동작 확인, `ROLLBACK` 해제 후 **5건 전부 저장(누락 0, `queue_dropped=0`, `inbox_backlog=0`)** (**통과**)
+  4. **급증 2,000건 (`09:43:13 ~ 09:44:02 KST`):** `sim_sensor.py --count 2000 --interval 0 --sensor-id env-p6-4` → 1초 내 drain 완료, `saved(42) + duplicate(1958) + rejected_total(0) + queue_dropped(0) = 2000 == received(2000)`, `inbox_backlog=0` (**통과**)
+  5. **MQTT 브로커 재시작 (`09:44:02 ~ 09:44:13 KST`):** `systemctl restart mosquitto` → `Unexpected MQTT disconnection (rc=1)` 후 3초 만에 자동 재연결·재구독, 이후 `env-p6-5` 3건 정상 저장 확인 (**통과**)
+  6. **`gateway_stale` 감지 (`09:44:34 ~ 09:46:17 KST`):** `edgesentinel-gateway` 중지 95초 후 `edgesentinel/system/health`에서 `components.sensors: {"status": "gateway_stale"}`, 전체 `status: "ok"` 유지 → gateway 재시작 후 복귀 및 서비스 4종 `active` 확인 (**통과**)
+  7. **보존 삭제 — 복사본 DB (`09:44:13 KST`):** `/tmp/test_retention.db` 복사본에 31일 전 리딩 5건 추가 후 `delete_readings_before(cutoff, batch_size=2)` 실행 → `deleted=5`, 오래된 행 `0`, 최신 리딩 `107`건 보존 확인 후 복사본 삭제 (**통과**)

@@ -257,7 +257,14 @@ def main() -> int:
             if ingestor is not None and processor is not None:
                 processor.drain(batch_limit=200)
                 try:
-                    write_json_atomic(SENSORS_SHM_PATH, ingestor.snapshot_status())
+                    write_json_atomic(
+                        SENSORS_SHM_PATH,
+                        ingestor.snapshot_status(
+                            received=processor.received,
+                            queue_dropped=processor.queue_dropped,
+                            inbox_backlog=repo.inbox_count(),
+                        ),
+                    )
                 except OSError as exc:
                     logger.warning("Failed to write %s: %s", SENSORS_SHM_PATH, exc)
 
