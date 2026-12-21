@@ -13,7 +13,9 @@ USB Camera (/dev/video0, MJPG 1280x720 @ 30fps)
          ├──> MQTT (로컬): edgesentinel/ai/detection, edgesentinel/ai/event (QoS 1 PUBACK)
          └──> edgesentinel-gateway (UplinkBridge) -> 상위 MQTT: edgesentinel/{device_id}/ai/event (DB outbox store-and-forward)
 External Sensors / sim_sensor.py -> 로컬 MQTT (edgesentinel/sensor/+/data)
-    -> edgesentinel-gateway (SensorIngestor -> SQLite sensor_readings + 임계값 sensor_alert 이벤트 -> 상위 업링크)
+    -> edgesentinel-gateway (SensorInboxProcessor -> SQLite sensor_inbox / sensor_readings + sensor_alert -> 상위 업링크)
+SQLite (WAL, mode=ro) + /dev/shm/edgesentinel/*.json
+    -> edgesentinel-backend (FastAPI 읽기 전용 REST API + 단일 파일 대시보드 /)
 ```
 
 ---
@@ -44,7 +46,7 @@ EdgeSentinel/
 ├── deploy/                # edgesentinel-{ai,monitor,recovery,gateway,backend}.service
 ├── config/config.yaml     # 단일 설정 파일
 ├── scripts/               # init_db, inspect_events, collect_calib, verify_npu_detector, verify_mqtt, sim_sensor, show_status
-├── tests/                 # 단위 테스트(106개) + 실기기 통합 테스트(2개)
+├── tests/                 # 단위·통합 테스트(111개) + 실기기 통합 테스트(2개)
 ├── docs/                  # api.md, mqtt_topics.md, model_card.md, week2~5_results.md
 └── requirements.txt
 ```
@@ -129,8 +131,8 @@ ssh -L 8000:127.0.0.1:8000 orangepi@<ORANGEPI_IP>
 ## 4. 테스트 실행
 
 ```bash
-# 단위 테스트 (Mock 기반 — 106/106 통과)
-python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py tests/test_week5_backend.py -v
+# 단위·통합 테스트 (Mock 기반 — 111/111 통과)
+python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py tests/test_week5_backend.py tests/test_week5_integration.py -v
 
 # 실기기 통합 테스트 (서비스 중지 상태에서 실행)
 python3 -m unittest tests/test_hardware_integration.py -v

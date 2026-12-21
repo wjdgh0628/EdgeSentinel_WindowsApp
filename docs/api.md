@@ -27,6 +27,8 @@
 
 | 메서드 | 경로 | 설명 | 주요 파라미터 / 제한 |
 | --- | --- | --- | --- |
+| GET | `/` | 오프라인 단일 파일 대시보드 HTML (`backend/static/index.html`) | LAN 토큰 모드에서도 인증 불필요 |
+| GET | `/static/*` | 대시보드 정적 파일 서빙 | LAN 토큰 모드에서도 인증 불필요 |
 | GET | `/api/health` | 백엔드 생존 및 읽기 전용 DB 연결 여부 | DB 없어도 `200` (`db: "unavailable"`) |
 | GET | `/api/status` | 통합 시스템 상태 JSON (`system_status.json` 우선, stale 시 원본 합산) | MQTT 브로커 장애 시에도 동작 |
 | GET | `/api/events` | 이벤트 목록 (커서 페이지네이션 + 필터 + 기간) | `limit`(1~200, 기본 50), `event_type`, `class_name`, `source`(`camera`/`sensor`), `before`, `from`/`to`(지정 시 최대 31일) |

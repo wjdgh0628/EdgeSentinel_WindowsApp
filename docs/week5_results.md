@@ -1,5 +1,10 @@
 # EdgeSentinel 5주차 개발 및 검증 결과
 
+> **5주차 마무리 요약**
+> - **완료:** 통합 상태 JSON(`system_status.json` + `edgesentinel/system/status` + `show_status.py`), 읽기 전용 FastAPI 백엔드(`connect_ro`, 이벤트·스냅샷·센서·기간·통계 API, LAN Bearer 토큰 인증, `edgesentinel-backend.service`), 무의존 오프라인 단일 파일 대시보드(`backend/static/index.html`) 구현 완료.
+> - **검증:** 자동 단위+통합 테스트 **111/111 통과(`2.924s`)** 및 Orange Pi 실기기 7개 통합 시나리오(카메라·센서·상위/로컬 브로커 장애·서비스 재시작·`kill -9`·재부팅) **전 항목 통과**.
+> - **남은 한계:** 대시보드는 읽기 전용(원격 제어 미포함), 스냅샷 업링크 및 상위 중앙 서버 수신 서비스 미구현, 기본 운영 모드는 로컬 전용(`127.0.0.1:8000`, LAN 개방 시 수동 토큰 설정 필요).
+
 ## Day 1: 통합 상태 JSON 및 `edgesentinel/system/status` (2026-12-21)
 
 - **변경 요약:**
@@ -101,3 +106,23 @@
   - 상태 카드 본문의 `source_stale`/`source_missing`을 한국어("상태 파일 지연"/"상태 파일 없음")로 표시.
 - 단위 테스트: **106/106 통과 (`2.465s`)** (외부 URL 없음·`innerHTML` 미사용 포함).
 - 실기기 브라우저 확인: SSH 포트 포워딩 대시보드에서 `#sourceFilter` 연속 전환(`전체 → 카메라 → 센서`) 후 표 11건 전부 `센서` 행만 표시, 콘솔 오류 0건 확인.
+
+## Day 5: 통합 테스트 및 최종 검증 (2026-12-21)
+
+- **자동 통합 테스트 (`tests/test_week5_integration.py`, 커밋 `c03df7b`):**
+  - 명령: `python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py tests/test_week5_backend.py tests/test_week5_integration.py -v`
+  - 결과: **111/111 통과 (`2.924s`)** *(신규 5개 시나리오: 카메라 탐지→DB→API/스냅샷/보존, 센서→알림/stale/중복/통계, 상위 브로커 단절·복구, 상태 원본 장애, 재시작 시 Inbox/센서/업링크 보존)*
+- **Orange Pi 실기기 통합 시험 (`2026-12-21 12:22:52 ~ 12:29:35 KST`):**
+  - 사전 확인(`12:22:52 KST`): 서비스 5종(`ai`, `monitor`, `recovery`, `gateway`, `backend`) `active`, `events=2361`, `sensor_readings=2117`, `uplink_backlog=1404`
+
+| # | 시나리오 | 시각 (KST) | 주요 확인 명령 / 절차 | 결과 수치 | 판정 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 카메라 탐지 → DB → API/스냅샷 | `12:22:52` | `/api/events?source=camera&limit=1`, `/snapshot`, `file` | 최신 `person_detected`(`f284fced-...`, `mqtt_published_at` 기록), 스냅샷 `HTTP 200 image/jpeg 156288B` (`1280×720`) | **합격** |
+| 2 | 센서 → 알림 | `12:25:44 ~ 12:25:57` | 2번 mosquitto(`1884`) + `sim_sensor.py --count 8 --spike-at 6 --spike-value 45` | `sensor_readings` `+8`, `sensor_alert` `+1`(쿨다운), 상위 수신 `1`건 | **합격** |
+| 3 | 상위 브로커 단절·복구 | `12:25:57 ~ 12:26:23` | `1884` 중지 → 센서 알림 2건+카메라 1건 적재 → 재시작 후 `uplink.enabled: false` 복원 | 중지 중 `uplink: disconnected`, `backlog: 3`, `overall: ok` 유지 → 복구 9초 소진, 상위 수신 `3`건, 중복 `0`건 | **합격** |
+| 4 | 로컬 브로커 장애 | `12:26:50 ~ 12:27:25` | `systemctl stop mosquitto` 20초 → `start` | 중지 중 `/api/status` 200 `mqtt: disconnected`, `overall: degraded` → 복구 후 `overall: ok`, `spool_count: 0`, `unpublished_count: 0` | **합격** |
+| 5 | 서비스 재시작 | `12:27:25 ~ 12:27:46` | `gateway`, `backend`, `monitor` 순차 `systemctl restart` | 각 4초 내 `active`, `show_status.py` 5종 `active`, DB `(2367, 2127) → (2367, 2127)` 감소 없음 | **합격** |
+| 6 | `ai_engine` 강제 종료 | `12:27:46 ~ 12:27:56` | `sudo kill -9 1509` 1회 | 10초 만에 새 PID(`26101`)·새 `instance_id`(`9679b8f17454 → 59fb2601d8c4`)로 `overall: ok` 복구 | **합격** |
+| 7 | 재부팅 | `12:27:56 ~ 12:29:35` | `sudo reboot` 1회 (`uptime -s`: `12:28:31`) | 부팅 1분 내 5종 `active`, `GET /` 200, `overall: ok`(`61bbcaa52b34`), DB 보존(`events=2372`, 이전 마지막 행 확인, `sensor_readings=2127`), `env-reboot` `+2` 수집 재개 | **합격** |
+
+- **발견한 문제 및 조치:** 실기기 7개 시나리오 모두 1회 실행으로 통과(추가 코드 수정 불필요).

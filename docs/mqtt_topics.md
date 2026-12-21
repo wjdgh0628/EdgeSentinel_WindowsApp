@@ -255,7 +255,7 @@
     "uplink": {"status": "disabled", "enabled": false, "connected": false, "backlog": 0, "last_uplinked_at": null, "inflight": 0},
     "sensors": {"status": "stale", "count": 1, "stale": ["env-01"], "items": {}, "stats": {}},
     "storage": {"status": "ok", "disk_percent": 30.8, "unpublished_count": 0, "spool_count": 0, "last_published_at": "2026-12-21T11:21:05+09:00"},
-    "services": {"status": "ok", "units": {"edgesentinel-ai": "active", "edgesentinel-monitor": "active", "edgesentinel-recovery": "active", "edgesentinel-gateway": "active", "edgesentinel-backend": "inactive"}}
+    "services": {"status": "ok", "units": {"edgesentinel-ai": "active", "edgesentinel-monitor": "active", "edgesentinel-recovery": "active", "edgesentinel-gateway": "active", "edgesentinel-backend": "active"}}
   },
   "sources": {
     "health": {"age_sec": 0.6, "stale": false, "missing": false},
