@@ -27,6 +27,7 @@ from event_manager.publisher import EventPublisher
 from event_manager.snapshot_manager import SnapshotManager
 from event_manager.spool import EventSpool
 from iot_gateway.mqtt_client import MqttClient
+from system_monitor.config_check import validate_config
 from system_monitor.health import new_instance_id, write_heartbeat
 
 KST = timezone(timedelta(hours=9))
@@ -35,6 +36,15 @@ KST = timezone(timedelta(hours=9))
 def load_config(config_path: Path) -> Dict[str, Any]:
     with config_path.open("r", encoding="utf-8") as f:
         return yaml.safe_load(f)
+
+
+def check_startup_config(cfg: Any, logger: logging.Logger) -> int:
+    errors = validate_config(cfg)
+    if errors:
+        for err in errors:
+            logger.error("Invalid config: %s", err)
+        return 2
+    return 0
 
 
 def setup_logging(log_cfg: Dict[str, Any], project_root: Path = PROJECT_ROOT) -> logging.Logger:
@@ -143,6 +153,8 @@ def main() -> int:
     args = parse_args()
     cfg = load_config(args.config)
     logger = setup_logging(cfg.get("logging", {}))
+    if check_startup_config(cfg, logger) != 0:
+        return 2
 
     device_id = cfg.get("device_id", "orangepi-01")
     cam_cfg = cfg.get("camera", {})

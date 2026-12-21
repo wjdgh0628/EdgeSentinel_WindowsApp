@@ -239,5 +239,46 @@ class TestWeek7Day1Tracker(unittest.TestCase):
         self.assertTrue(validate_config(c2))
 
 
+
+    def test_13_flicker_2_of_3_frames_confirms_and_emits_once(self):
+        # 12fps, 120 frames (10s), detected on 2 of every 3 frames
+        # Note: a 1-frame false positive repeating at the same spot every 0.9s (< max_missed_sec)
+        # 3 times may also confirm; this is accepted trade-off for intermittent real detections.
+        dt = 1.0 / 12.0
+        tracker = IouTracker(min_hits=3, max_missed_sec=1.0)
+        em = EventManager("cam-01", EventFilter(10.0, 0.3), min_confidence=0.5, classes=["person"])
+        for i in range(120):
+            t = i * dt
+            dets = [_det("person", 0.7, [100, 100, 180, 300])] if (i % 3 != 2) else []
+            tracks = tracker.update(dets, now=t)
+            em.process_tracks(tracks, 50.0, now_mono=t)
+        self.assertEqual(tracker.tracks_created, 1)
+        self.assertEqual(em.created_count, 1)
+
+    def test_14_flicker_1_of_2_frames_confirms_and_emits_once(self):
+        dt = 1.0 / 12.0
+        tracker = IouTracker(min_hits=3, max_missed_sec=1.0)
+        em = EventManager("cam-01", EventFilter(10.0, 0.3), min_confidence=0.5, classes=["person"])
+        for i in range(120):
+            t = i * dt
+            dets = [_det("person", 0.7, [100, 100, 180, 300])] if (i % 2 == 0) else []
+            tracks = tracker.update(dets, now=t)
+            em.process_tracks(tracks, 50.0, now_mono=t)
+        self.assertEqual(tracker.tracks_created, 1)
+        self.assertEqual(em.created_count, 1)
+
+    def test_15_ai_engine_check_startup_config_rejects_invalid_min_hits(self):
+        import logging
+        from ai_engine.main import check_startup_config
+
+        base = yaml.safe_load((self.ROOT / "config" / "config.yaml").read_text(encoding="utf-8"))
+        logger = logging.getLogger("test.ai_startup_cfg")
+        self.assertEqual(check_startup_config(base, logger), 0)
+
+        bad = copy.deepcopy(base)
+        bad["analytics"]["tracker"]["min_hits"] = 0
+        self.assertEqual(check_startup_config(bad, logger), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

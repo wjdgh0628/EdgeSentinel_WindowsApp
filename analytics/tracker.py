@@ -31,7 +31,7 @@ def _extract_det(det: Any) -> Tuple[str, float, List[int]]:
 
 
 class IouTracker:
-    """Greedy IoU tracker with center-distance fallback, time-based expiry, and hit confirmation."""
+    """Greedy IoU tracker with center-distance fallback, time-based expiry, and cumulative hit confirmation while alive."""
 
     def __init__(
         self,
@@ -113,7 +113,7 @@ class IouTracker:
             tr.last_seen = t
             tr.hits += 1
             tr.streak += 1
-            if tr.streak >= self.min_hits:
+            if tr.hits >= self.min_hits:
                 tr.confirmed = True
             bx, by = bbox_bottom_center(det_box)
             tr.history.append((t, bx, by))
