@@ -195,3 +195,48 @@ class EventManager:
 
         self.created_count += len(events)
         return events
+
+    def line_events_to_events(
+        self,
+        line_events: Iterable[object],
+        inference_ms: float,
+        now_dt: Optional[datetime] = None,
+    ) -> List[Event]:
+        ref_dt = now_dt if now_dt is not None else datetime.now(KST)
+        if ref_dt.tzinfo is None:
+            ref_dt = ref_dt.replace(tzinfo=KST)
+        captured_at = ref_dt.astimezone(KST).isoformat(timespec="milliseconds")
+
+        events: List[Event] = []
+        for le in line_events:
+            tr = le.track
+            ln = le.line
+            event = Event(
+                event_id=str(uuid.uuid4()),
+                event_type="line_cross",
+                class_name=tr.class_name,
+                confidence=float(tr.best_confidence),
+                bbox=list(tr.bbox),
+                camera_id=self.camera_id,
+                captured_at=captured_at,
+                inference_ms=round(float(inference_ms), 2),
+                details={
+                    "line_id": ln.id,
+                    "line_name": ln.name,
+                    "direction": le.direction,
+                    "track_id": int(tr.track_id),
+                },
+            )
+            logger.info(
+                "Event created %s (line_cross line=%s dir=%s %s %.2f track_id=%d)",
+                event.event_id,
+                ln.id,
+                le.direction,
+                tr.class_name,
+                tr.best_confidence,
+                tr.track_id,
+            )
+            events.append(event)
+
+        self.created_count += len(events)
+        return events

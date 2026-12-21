@@ -74,3 +74,26 @@
 - **Orange Pi 실기기 확인 (`2026-12-21 16:30:39 ~ 16:31:44 KST`):**
   - `16:30:48.425` `person_detected` (`track_id=24`) → `16:30:48.847` `zone_enter` (`zone_id="entrance"`, `track_id=24`, **1건**, 경계 재진입 깜빡임 0건)
   - 스냅샷(`7ec514af-...`, `b639ab1a-...`) 발 위치 확인: 책상 근접 상반신 화각에서는 사람 발이 화면 밖으로 잘려 박스 하단(`y2=710/720`)이 프레임 아래 끝에 붙으며 `entrance`(`y=0.78`) 밖으로 판정됨 → Day 3 라인 통과 시험에서는 전신/발이 보이는 바닥 영역이 화면에 들어오도록 카메라 각도·거리 확보가 필요함을 확인
+
+## Day 3: 가상 라인 통과 카운트 및 실시간 분석 상태 `analytics.json` (2026-12-21)
+
+- **장비 SQLite 사전 확인:**
+  - `json_extract` 지원: **지원됨** (`(1,)`)
+  - `EXPLAIN QUERY PLAN`: `SEARCH events USING INDEX idx_events_type (event_type=? AND captured_at>? AND captured_at<?)` + `USE TEMP B-TREE FOR GROUP BY` (기존 복합 인덱스 그대로 사용, 새 인덱스 불필요)
+- **변경 요약:**
+  - `analytics/geometry.py`, `analytics/lines.py`: `side()`, `segments_intersect()`(끝점 접촉 포함, 평행·일치 `False`), `LineConfig`/`LineEvent`/`LineCounter`/`load_lines` 구현(`in_point` 외적 부호 방향 판정, `line_rearm_sec: 2.0`, `line_max_gap_sec: 0.5`, 시작 이후 누적 카운트)
+  - `analytics/status.py`: `build_analytics_status()`, `write_analytics_status()`(원자적 쓰기, 실패 시 경고 로그만, `filter` 모드 빈 객체)
+  - `backend/queries.py`: 읽기 전용 `line_counts()`, `line_counts_by_bucket(bucket='hour'|'day')` 추가(`json_extract` + `substr(captured_at, 1, 13|10)`)
+  - `event_manager/event_manager.py`, `ai_engine/main.py`: `line_events_to_events()` 추가, `line_snapshots: false` 시 스냅샷 미저장, `status_interval_sec: 1.0` 주기 구간별 fps·평균 시간 및 `/dev/shm/edgesentinel/analytics.json` 기록
+  - `system_monitor/system_status.py`, `system_monitor/main.py`, `scripts/show_status.py`: `SOURCES`에 `analytics.json` 추가(`updated_at` 기준 stale 판정, `overall` 불변), `components.ai_engine.analytics` 요약 및 `show_status.py` AI 행 출력 추가
+  - `system_monitor/config_check.py`, `scripts/zone_preview.py`: 라인 설정 검증(구역 ID 중복 포함, `in_point` 선 위 금지 등) 및 `zone_preview.py` `IN` 화살표 표시 추가
+- **단위·통합 테스트:**
+  - 명령: `python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py tests/test_week5_backend.py tests/test_week5_integration.py tests/test_week6.py tests/test_week6_integration.py tests/test_week7.py`
+  - 결과: **199/199 통과 (`5.487s`)** *(신규 Day 3 테스트 `test_33`~`test_44` 12건 포함, `analytics.lines`·`analytics.status` 포함 import 격리 `test_10` 통과)*
+- **Orange Pi 실기기 짧은 검증 (`2026-12-21 16:42:55 ~ 16:44:14 KST`):**
+  - 라인 설정(`zone_preview.py` 확인): `door`, `points: [[0.50, 0.30], [0.50, 0.95]]`, `in_point: [0.75, 0.60]`
+  - 실시간 상태(`analytics.json` / `show_status.py`): `fps=14.6~14.7`, `infer_ms_avg=59.5ms`, `analytics_ms_avg=0.44~0.50ms`, `ai_engine: ok`, `overall=ok`
+  - 라인 통과 시험(기대 `in 3 / out 2`, 실제 `in 1 / out 0`):
+    - 기록된 이벤트: `16:43:21.643+09:00` `person` `0.76` `{"line_id": "door", "line_name": "출입문", "direction": "in", "track_id": 28}` `bbox=[17, 4, 1272, 491]` `snapshot_path=None`
+    - `analytics.json`(`lines.door: {in: 1, out: 0}`), `show_status.py`(`lines=door:1/0`), DB `line_counts()`(`[{'line_id': 'door', 'direction': 'in', 'class_name': 'person', 'count': 1}]`) 3곳 모두 정확히 일치
+    - **미탐지 4회 원인 추정:** 근접 화각에서 사람 박스가 화면 가로 대부분(`[17, 4, 1272, 491]`)을 차지해 하단 중심점 `cx`가 화면 중앙(`x=640`) 부근에 머물거나 프레임 경계 이탈로 트랙이 끊겨 `x=0.50` 선분을 연속 횡단하지 못함(전신이 보이는 원거리 화각 필요)

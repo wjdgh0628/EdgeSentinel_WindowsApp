@@ -133,3 +133,44 @@ def polygon_self_intersects(poly: Sequence[Sequence[float]]) -> bool:
             if _segments_intersect(a1, a2, b1, b2):
                 return True
     return False
+
+
+def side(pt: Tuple[float, float], a: Tuple[float, float], b: Tuple[float, float]) -> float:
+    """Signed cross product indicating which side of directed line a->b the point pt lies on."""
+    return (b[0] - a[0]) * (pt[1] - a[1]) - (b[1] - a[1]) * (pt[0] - a[0])
+
+
+def segments_intersect(
+    p: Tuple[float, float],
+    q: Tuple[float, float],
+    a: Tuple[float, float],
+    b: Tuple[float, float],
+    eps: float = EPS,
+) -> bool:
+    """Return True if segment p-q intersects segment a-b (endpoint contact included; parallel/collinear -> False)."""
+    d1 = side(a, p, q)
+    d2 = side(b, p, q)
+    d3 = side(p, a, b)
+    d4 = side(q, a, b)
+
+    # Parallel or collinear lines (zero cross product of direction vectors) -> False
+    dir_cross = (q[0] - p[0]) * (b[1] - a[1]) - (q[1] - p[1]) * (b[0] - a[0])
+    if abs(dir_cross) <= eps:
+        return False
+
+    # Proper crossing
+    if ((d1 > eps and d2 < -eps) or (d1 < -eps and d2 > eps)) and (
+        (d3 > eps and d4 < -eps) or (d3 < -eps and d4 > eps)
+    ):
+        return True
+
+    # Endpoint contact (non-collinear since dir_cross != 0)
+    if abs(d1) <= eps and _point_on_segment(a, p, q, eps):
+        return True
+    if abs(d2) <= eps and _point_on_segment(b, p, q, eps):
+        return True
+    if abs(d3) <= eps and _point_on_segment(p, a, b, eps):
+        return True
+    if abs(d4) <= eps and _point_on_segment(q, a, b, eps):
+        return True
+    return False

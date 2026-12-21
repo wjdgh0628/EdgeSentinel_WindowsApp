@@ -29,6 +29,7 @@ SOURCES: Dict[str, str] = {
     "gateway_status": "gateway_status.json",
     "uplink": "uplink.json",
     "sensors": "sensors.json",
+    "analytics": "analytics.json",
 }
 
 OPTIONAL_UNITS = frozenset()
@@ -67,7 +68,7 @@ def _source_meta(
     """Return (meta_dict, reason_if_unusable)."""
     if data is None:
         return {"age_sec": None, "stale": False, "missing": True}, "source_missing"
-    ts_dt = _parse_iso_dt(data.get("timestamp"))
+    ts_dt = _parse_iso_dt(data.get("timestamp") or data.get("updated_at"))
     if ts_dt is None:
         return {"age_sec": None, "stale": True, "missing": False}, "source_stale"
     ref_utc = (now_dt if now_dt.tzinfo else now_dt.replace(tzinfo=KST)).astimezone(timezone.utc)
@@ -140,7 +141,30 @@ def build_system_status(
         overall = _norm_status(health.get("status"), "unknown")
         h_comps = health.get("components") if isinstance(health.get("components"), dict) else {}
 
-        ai_comp = _with_norm_status({"instance_id": health.get("instance_id")}, health.get("ai_engine"))
+        raw_an = sources.get("analytics")
+        an_meta = sources_meta.get("analytics") or {"stale": False, "missing": True}
+        if isinstance(raw_an, dict):
+            tr_map = raw_an.get("tracks") if isinstance(raw_an.get("tracks"), dict) else {}
+            z_map = raw_an.get("zones") if isinstance(raw_an.get("zones"), dict) else {}
+            l_map = raw_an.get("lines") if isinstance(raw_an.get("lines"), dict) else {}
+            an_summary = {
+                "mode": raw_an.get("mode"),
+                "fps": raw_an.get("fps"),
+                "tracks_total": sum(v for v in tr_map.values() if isinstance(v, int)),
+                "zones_occupied": {
+                    zid: int(info.get("occupancy", 0))
+                    for zid, info in z_map.items()
+                    if isinstance(info, dict)
+                },
+                "lines": l_map,
+                "stale": bool(an_meta.get("stale", False)),
+            }
+        else:
+            an_summary = None
+        ai_comp = _with_norm_status(
+            {"instance_id": health.get("instance_id"), "analytics": an_summary},
+            health.get("ai_engine"),
+        )
 
         raw_npu = h_comps.get("npu") if isinstance(h_comps.get("npu"), dict) else {}
         npu_comp = _with_norm_status(raw_npu, raw_npu.get("status"))

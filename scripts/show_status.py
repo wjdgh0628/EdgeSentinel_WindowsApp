@@ -34,7 +34,24 @@ def _summary_line(name: str, comp: dict) -> str:
     if comp.get("reason"):
         return str(comp["reason"])
     if name == "ai_engine":
-        return f"instance={comp.get('instance_id')}"
+        base = f"instance={comp.get('instance_id')}"
+        an = comp.get("analytics")
+        if isinstance(an, dict):
+            zones_str = ",".join(f"{k}:{v}" for k, v in (an.get("zones_occupied") or {}).items())
+            lines_str = ",".join(
+                f"{k}:{v.get('in', 0)}/{v.get('out', 0)}"
+                for k, v in (an.get("lines") or {}).items()
+                if isinstance(v, dict)
+            )
+            parts = [base, f"fps={an.get('fps')}", f"tracks={an.get('tracks_total')}"]
+            if zones_str:
+                parts.append(f"zones={zones_str}")
+            if lines_str:
+                parts.append(f"lines={lines_str}")
+            if an.get("stale"):
+                parts.append("stale=True")
+            return " ".join(parts)
+        return base
     if name == "npu":
         return str(comp.get("detail") or "")
     if name == "camera":

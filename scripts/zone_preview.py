@@ -52,6 +52,12 @@ def draw_preview(frame: np.ndarray, cfg: dict) -> np.ndarray:
         if len(pts) >= 2:
             cv2.line(canvas, pts[0], pts[1], (255, 180, 0), 2)
             cv2.putText(canvas, f"line:{ln.get('id', '')}", (pts[0][0] + 6, max(24, pts[0][1] - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 180, 0), 2, cv2.LINE_AA)
+            inp = ln.get("in_point")
+            if isinstance(inp, (list, tuple)) and len(inp) == 2:
+                in_px = to_pixels([inp], w, h)[0]
+                mid = ((pts[0][0] + pts[1][0]) // 2, (pts[0][1] + pts[1][1]) // 2)
+                cv2.arrowedLine(canvas, mid, in_px, (0, 255, 128), 2, tipLength=0.25)
+                cv2.putText(canvas, "IN", (in_px[0] + 4, max(18, in_px[1] - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 128), 2, cv2.LINE_AA)
 
     return canvas
 

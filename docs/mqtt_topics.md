@@ -386,3 +386,32 @@
   }
 }
 ```
+
+### 가상 라인 통과 이벤트 (`line_cross`) 및 `ai_engine.analytics` (7주차 Day 3)
+
+- `line_cross` 예시 (`line_snapshots: false`이면 `snapshot_path: null`, `schema_version: 1` 유지):
+```json
+{
+  "event_type": "line_cross",
+  "class_name": "person",
+  "confidence": 0.76,
+  "snapshot_path": null,
+  "details": {
+    "line_id": "door",
+    "line_name": "출입문",
+    "direction": "in",
+    "track_id": 28
+  }
+}
+```
+- `edgesentinel/system/status`의 `components.ai_engine`에 `analytics` 요약이 추가됩니다(`analytics.json` 미존재 시 `null`, 오래되면 `stale: true`, `overall` 불변):
+```json
+"analytics": {
+  "mode": "track",
+  "fps": 14.7,
+  "tracks_total": 8,
+  "zones_occupied": {"entrance": 0},
+  "lines": {"door": {"name": "출입문", "in": 1, "out": 0}},
+  "stale": false
+}
+```

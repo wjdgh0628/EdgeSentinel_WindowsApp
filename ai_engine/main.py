@@ -20,6 +20,8 @@ from ai_engine.camera import CameraManager
 from ai_engine.detector import Detection
 from ai_engine.npu_adapter import NpuDetector
 from analytics.tracker import IouTracker
+from analytics.lines import LineCounter, load_lines
+from analytics.status import build_analytics_status, write_analytics_status
 from analytics.zones import ZoneMonitor, load_zones
 from database.event_repository import EventRepository
 from event_manager.event_filter import EventFilter
@@ -247,8 +249,13 @@ def main() -> int:
     an_cfg = cfg.get("analytics") if isinstance(cfg.get("analytics"), dict) else {}
     tr_cfg = an_cfg.get("tracker") if isinstance(an_cfg.get("tracker"), dict) else {}
     zones_cfg = load_zones(an_cfg.get("zones"))
+    lines_cfg = load_lines(an_cfg.get("lines"))
+    line_snapshots = bool(an_cfg.get("line_snapshots", False))
+    status_interval_sec = float(an_cfg.get("status_interval_sec", 1.0))
+    analytics_shm_path = Path("/dev/shm/edgesentinel/analytics.json")
     tracker: Optional[IouTracker] = None
     zone_monitor: Optional[ZoneMonitor] = None
+    line_counter: Optional[LineCounter] = None
     if event_mode == "track":
         tracker = IouTracker(
             iou_threshold=float(tr_cfg.get("iou_threshold", 0.3)),
@@ -263,8 +270,18 @@ def main() -> int:
                 min_frames=int(an_cfg.get("zone_min_frames", 3)),
                 exit_grace_sec=float(an_cfg.get("zone_exit_grace_sec", 2.0)),
             )
-    elif zones_cfg:
-        logger.warning("events.mode='filter' ignores %d configured analytics.zones", len(zones_cfg))
+        if lines_cfg:
+            line_counter = LineCounter(
+                lines_cfg,
+                default_classes=ev_cfg.get("classes"),
+                rearm_sec=float(an_cfg.get("line_rearm_sec", 2.0)),
+                max_gap_sec=float(an_cfg.get("line_max_gap_sec", 0.5)),
+            )
+    else:
+        if zones_cfg:
+            logger.warning("events.mode='filter' ignores %d configured analytics.zones", len(zones_cfg))
+        if lines_cfg:
+            logger.warning("events.mode='filter' ignores %d configured analytics.lines", len(lines_cfg))
 
     events = EventManager(
         cam_cfg.get("id", "cam-01"),
@@ -298,6 +315,12 @@ def main() -> int:
     published_count = 0
     total_infer_ms = 0.0
     total_analytics_ms = 0.0
+    since_iso = datetime.now(KST).isoformat(timespec="milliseconds")
+    win_start_mono = time.monotonic()
+    win_frames = 0
+    win_infer_ms = 0.0
+    win_analytics_ms = 0.0
+    last_analytics_write = 0.0
     last_publish_ts = 0.0
     last_resend_ts = 0.0
     npu_verified = False
@@ -383,6 +406,7 @@ def main() -> int:
                 npu_verified = True
 
             confirmed_tracks = []
+            frame_an_ms = 0.0
             if tracker is not None:
                 t0_an = time.perf_counter()
                 confirmed_tracks = tracker.update(detections, now=last_frame)
@@ -392,34 +416,66 @@ def main() -> int:
                     detector.last_inference_ms,
                     now_mono=last_frame,
                 )
-                if zone_monitor is not None:
+                if zone_monitor is not None or line_counter is not None:
                     eligible_tracks = [
                         tr for tr in confirmed_tracks if tr.best_confidence >= events.threshold_for(tr.class_name)
                     ]
-                    z_events = zone_monitor.update(
-                        eligible_tracks,
-                        removed_tracks,
-                        (frame.shape[1], frame.shape[0]),
-                        now=last_frame,
-                    )
-                    if z_events:
-                        new_events.extend(events.zone_events_to_events(z_events, detector.last_inference_ms))
-                total_analytics_ms += (time.perf_counter() - t0_an) * 1000.0
+                    fsize = (frame.shape[1], frame.shape[0])
+                    if zone_monitor is not None:
+                        z_events = zone_monitor.update(eligible_tracks, removed_tracks, fsize, now=last_frame)
+                        if z_events:
+                            new_events.extend(events.zone_events_to_events(z_events, detector.last_inference_ms))
+                    if line_counter is not None:
+                        l_events = line_counter.update(eligible_tracks, fsize, now=last_frame)
+                        if l_events:
+                            new_events.extend(events.line_events_to_events(l_events, detector.last_inference_ms))
+                frame_an_ms = (time.perf_counter() - t0_an) * 1000.0
+                total_analytics_ms += frame_an_ms
             else:
                 new_events = events.process(detections, detector.last_inference_ms)
 
+            win_frames += 1
+            win_infer_ms += detector.last_inference_ms
+            win_analytics_ms += frame_an_ms
+            if (last_frame - last_analytics_write) >= status_interval_sec:
+                win_elapsed = max(0.001, last_frame - win_start_mono)
+                an_payload = build_analytics_status(
+                    updated_at=datetime.now(KST).isoformat(timespec="milliseconds"),
+                    instance_id=instance_id,
+                    mode=event_mode,
+                    fps=win_frames / win_elapsed,
+                    infer_ms_avg=(win_infer_ms / win_frames) if win_frames else 0.0,
+                    analytics_ms_avg=(win_analytics_ms / win_frames) if win_frames else 0.0,
+                    since=since_iso,
+                    configured_classes=ev_cfg.get("classes"),
+                    confirmed_tracks=confirmed_tracks,
+                    active_tracks=tracker.active_tracks() if tracker is not None else (),
+                    zones=zones_cfg,
+                    line_counter=line_counter,
+                )
+                write_analytics_status(analytics_shm_path, an_payload)
+                last_analytics_write = last_frame
+                win_start_mono = last_frame
+                win_frames = 0
+                win_infer_ms = 0.0
+                win_analytics_ms = 0.0
+
             for event in new_events:
-                ov = {
-                    "zones": zones_cfg if event_mode == "track" else [],
-                    "tracks": confirmed_tracks,
-                    "target": {
-                        "bbox": event.bbox,
-                        "class_name": event.class_name,
-                        "confidence": event.confidence,
-                        "track_id": (event.details or {}).get("track_id"),
-                    },
-                }
-                event.snapshot_path = snapshots.save(frame, event.event_id, event.captured_at, overlay=ov)
+                if event.event_type == "line_cross" and not line_snapshots:
+                    event.snapshot_path = None
+                else:
+                    ov = {
+                        "zones": zones_cfg if event_mode == "track" else [],
+                        "lines": lines_cfg if event_mode == "track" else [],
+                        "tracks": confirmed_tracks,
+                        "target": {
+                            "bbox": event.bbox,
+                            "class_name": event.class_name,
+                            "confidence": event.confidence,
+                            "track_id": (event.details or {}).get("track_id"),
+                        },
+                    }
+                    event.snapshot_path = snapshots.save(frame, event.event_id, event.captured_at, overlay=ov)
                 if not repo.save(event):
                     spool.add(event)
                 if publisher is not None:

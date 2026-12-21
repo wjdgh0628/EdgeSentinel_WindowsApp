@@ -73,3 +73,30 @@ sudo systemctl start edgesentinel-ai
 - **가림(Occlusion):** 1초(`max_missed_sec`) 넘게 완전히 가려졌다 나타나면 새 `track_id`가 부여되어 `person_detected`/`zone_enter`가 다시 1건 생길 수 있습니다.
 - **원근 효과:** 카메라에서 먼 영역은 화면상 픽셀 높이가 작으므로, 먼 곳의 구역 다각형은 실제 바닥 면적에 맞춰 더 작고 위쪽에 배치해야 합니다.
 - **초근접 촬영 및 발 가림:** 발이 화면 밖으로 잘려 박스 아래쪽(`y2`)이 프레임 하단 끝에 붙거나 책상 등에 가려지면 하단 중심점이 실제 발 위치가 아닙니다. 구역과 라인은 반드시 **사람 발이 보이는 바닥 영역**에 그려야 하며, 전신(머리~발)이 프레임 안에 들어오는 거리(3m 이상)에 카메라를 설치하는 것이 좋습니다.
+
+## 7. 가상 라인 통과 감지 (`analytics/lines.py`)
+
+### 7.1 방향 정의 (`in_point` 기준)
+선분 양 끝(`p1`, `p2`)과 `"in"` 쪽의 임의의 한 점(`in_point`)으로 방향을 정의합니다(선분 방향이나 화면 좌우에 의존하지 않음):
+
+```text
+          p1 (0.50, 0.30)
+               |
+   OUT 쪽      |      IN 쪽
+   (side < 0)  |   * in_point (0.75, 0.60) (side > 0)
+   ----------> | ---------->  in (현재 점의 side 부호 == in_point 부호)
+   <---------- | <----------  out (반대 방향)
+               |
+          p2 (0.50, 0.95)
+```
+
+- 트랙의 직전 하단 중심점(`history[-2]`)과 현재 하단 중심점(`history[-1]`)을 잇는 선분이 라인 선분과 교차하고 `side` 부호가 실제로 바뀐 경우에만 통과로 인정합니다(라인 끝점 밖은 무시).
+- **재무장 시간 (`line_rearm_sec`, 기본 `2.0`초):** 같은 트랙이 같은 라인을 `2.0`초 안에 다시 넘으면 경계 흔들림으로 보고 무시합니다.
+- **가림 점프 방지 (`line_max_gap_sec`, 기본 `0.5`초):** `history[-1]`과 `history[-2]` 시각 차이가 `0.5`초를 넘으면(가림 후 재등장) 통과 판정을 건너뜁니다.
+- **스냅샷 (`line_snapshots`, 기본 `false`):** 통과 건수가 많을 수 있어 기본은 `snapshot_path: null`로 저장합니다.
+
+## 8. 실시간 분석 상태 (`/dev/shm/edgesentinel/analytics.json`)
+
+- AI 엔진이 `analytics.status_interval_sec`(기본 `1.0`초)마다 원자적으로(`tmp` + `os.replace`) 기록합니다.
+- 주요 필드: `updated_at`, `instance_id`, `mode`, `fps`(최근 구간), `infer_ms_avg`, `analytics_ms_avg`, `tracks`(클래스별 확정 트랙 수), `zones.{id}.occupancy`(현재 `inside` 트랙 수, 가림 중 포함), `lines.{id}.{in, out}`(프로세스 시작 이후 누적), `since`.
+- **누적 카운트 vs DB 집계 차이:** `analytics.json`의 `lines`는 `ai_engine` 프로세스 시작(`since`) 이후 메모리 누적값이라 재시작 시 `0`으로 초기화됩니다. 하루·기간 단위 통계는 SQLite `events` 테이블의 `line_counts()`/`line_counts_by_bucket()` 집계 결과를 사용하세요.

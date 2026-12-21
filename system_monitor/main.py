@@ -37,6 +37,7 @@ HEALTH_SHM_PATH = SHM_DIR / "health.json"
 GATEWAY_SHM_PATH = SHM_DIR / "gateway_status.json"
 SENSORS_SHM_PATH = SHM_DIR / "sensors.json"
 UPLINK_SHM_PATH = SHM_DIR / "uplink.json"
+ANALYTICS_SHM_PATH = SHM_DIR / "analytics.json"
 SYSTEM_STATUS_SHM_PATH = SHM_DIR / "system_status.json"
 
 
@@ -151,6 +152,7 @@ def main(config_path: Path = ROOT / "config" / "config.yaml") -> int:
                 "gateway_status": gw_payload,
                 "uplink": read_json_file(UPLINK_SHM_PATH),
                 "sensors": read_json_file(SENSORS_SHM_PATH),
+                "analytics": read_json_file(ANALYTICS_SHM_PATH),
             },
             services=service_checker.check(),
             now_dt=datetime.now(KST),

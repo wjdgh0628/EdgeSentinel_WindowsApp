@@ -201,7 +201,7 @@ class TestWeek7Day1Tracker(unittest.TestCase):
 
     def test_10_analytics_import_isolation_stdlib_only(self):
         code = (
-            "import sys; import analytics; import analytics.tracker; import analytics.geometry; import analytics.zones; "
+            "import sys; import analytics; import analytics.tracker; import analytics.geometry; import analytics.zones; import analytics.lines; import analytics.status; "
             "forbidden = [m for m in ('cv2', 'ultralytics', 'paho', 'yaml', 'numpy') if m in sys.modules]; "
             "print(','.join(forbidden)); sys.exit(1 if forbidden else 0)"
         )
@@ -646,6 +646,289 @@ class TestWeek7Day2ZonesAndSnapshots(unittest.TestCase):
         c_hi = copy.deepcopy(base)
         c_hi["analytics"]["zone_exit_grace_sec"] = 31.0
         self.assertTrue(validate_config(c_hi))
+
+
+
+
+class TestWeek7Day3LinesAndLiveStatus(unittest.TestCase):
+    ROOT = Path(__file__).resolve().parents[1]
+
+    def _line(self, lid="door", pts=((0.5, 0.2), (0.5, 0.8)), in_pt=(0.75, 0.5), classes=None):
+        from analytics.lines import LineConfig
+
+        return LineConfig(
+            id=lid,
+            name="출입문",
+            points=pts,
+            in_point=in_pt,
+            classes=classes if classes is not None else ["person", "bicycle"],
+        )
+
+    def _make_track_with_hist(self, tid=1, cls="person", hist=(), confirmed=True, conf=0.9):
+        from collections import deque
+        from analytics.tracker import Track
+
+        bx = [int(hist[-1][1]) - 20, int(hist[-1][2]) - 100, int(hist[-1][1]) + 20, int(hist[-1][2])] if hist else [0, 0, 40, 100]
+        return Track(
+            track_id=tid,
+            class_name=cls,
+            bbox=bx,
+            confidence=conf,
+            best_confidence=conf,
+            first_seen=hist[0][0] if hist else 0.0,
+            last_seen=hist[-1][0] if hist else 0.0,
+            hits=3 if confirmed else 1,
+            streak=3 if confirmed else 1,
+            confirmed=confirmed,
+            history=deque(hist, maxlen=30),
+        )
+
+    def test_33_segments_intersect_crossing_endpoint_parallel_outside(self):
+        from analytics.geometry import segments_intersect
+
+        # Proper crossing
+        self.assertTrue(segments_intersect((0, 0), (10, 10), (0, 10), (10, 0)))
+        # Endpoint contact (T-junction)
+        self.assertTrue(segments_intersect((0, 5), (5, 5), (5, 0), (5, 10)))
+        # Parallel / collinear -> False
+        self.assertFalse(segments_intersect((0, 0), (10, 0), (0, 5), (10, 5)))
+        self.assertFalse(segments_intersect((0, 0), (10, 0), (5, 0), (15, 0)))
+        # Outside segment bounds (infinite lines would cross, segments do not)
+        self.assertFalse(segments_intersect((0, 0), (10, 0), (5, 2), (5, 10)))
+
+    def test_34_vertical_line_left_to_right_in_and_right_to_left_out(self):
+        from analytics.lines import LineCounter
+
+        lc = LineCounter([self._line()], default_classes=["person"], rearm_sec=2.0, max_gap_sec=0.5)
+        tr_in = self._make_track_with_hist(tid=1, hist=[(1.0, 480.0, 500.0), (1.1, 520.0, 500.0)])
+        ev_in = lc.update([tr_in], (1000, 1000), now=1.1)
+        self.assertEqual([(e.direction, e.line.id) for e in ev_in], [("in", "door")])
+
+        tr_out = self._make_track_with_hist(tid=2, hist=[(1.0, 520.0, 500.0), (1.1, 480.0, 500.0)])
+        ev_out = lc.update([tr_out], (1000, 1000), now=1.1)
+        self.assertEqual([(e.direction, e.line.id) for e in ev_out], [("out", "door")])
+        self.assertEqual(lc.summary_counts()["door"], {"name": "출입문", "in": 1, "out": 1})
+
+    def test_35_crossing_outside_line_endpoints_not_counted(self):
+        from analytics.lines import LineCounter
+
+        # Line y is 200..800; track crosses x=500 at y=100 (above line)
+        lc = LineCounter([self._line()], default_classes=["person"])
+        tr = self._make_track_with_hist(tid=1, hist=[(1.0, 480.0, 100.0), (1.1, 520.0, 100.0)])
+        self.assertEqual(lc.update([tr], (1000, 1000), now=1.1), [])
+
+    def test_36_oscillating_across_line_within_rearm_sec_counts_once(self):
+        from analytics.lines import LineCounter
+
+        lc = LineCounter([self._line()], default_classes=["person"], rearm_sec=2.0)
+        tr = self._make_track_with_hist(tid=1, hist=[(1.0, 480.0, 500.0), (1.1, 520.0, 500.0)])
+        got = lc.update([tr], (1000, 1000), now=1.1)
+        # Immediately cross back at t=1.5 and again at t=1.9 (within 2.0s rearm)
+        tr.history.append((1.5, 480.0, 500.0))
+        got.extend(lc.update([tr], (1000, 1000), now=1.5))
+        tr.history.append((1.9, 520.0, 500.0))
+        got.extend(lc.update([tr], (1000, 1000), now=1.9))
+        self.assertEqual([e.direction for e in got], ["in"])
+
+    def test_37_crossing_after_rearm_sec_counts_again(self):
+        from analytics.lines import LineCounter
+
+        lc = LineCounter([self._line()], default_classes=["person"], rearm_sec=2.0)
+        tr = self._make_track_with_hist(tid=1, hist=[(1.0, 480.0, 500.0), (1.1, 520.0, 500.0)])
+        got = lc.update([tr], (1000, 1000), now=1.1)
+        # Stay on right until t=3.2, then cross back left at t=3.3 (>2.0s after 1.1)
+        tr.history.append((3.2, 530.0, 500.0))
+        got.extend(lc.update([tr], (1000, 1000), now=3.2))
+        tr.history.append((3.3, 470.0, 500.0))
+        got.extend(lc.update([tr], (1000, 1000), now=3.3))
+        self.assertEqual([e.direction for e in got], ["in", "out"])
+
+    def test_38_occlusion_jump_exceeding_max_gap_sec_ignored(self):
+        from analytics.lines import LineCounter
+
+        lc = LineCounter([self._line()], default_classes=["person"], rearm_sec=2.0, max_gap_sec=0.5)
+        # Gap = 0.8s > 0.5s -> ignored
+        tr = self._make_track_with_hist(tid=1, hist=[(1.0, 480.0, 500.0), (1.8, 520.0, 500.0)])
+        self.assertEqual(lc.update([tr], (1000, 1000), now=1.8), [])
+
+    def test_39_line_class_filter_and_unconfirmed_ignored(self):
+        from analytics.lines import LineCounter
+
+        lc = LineCounter([self._line(classes=["person"])], default_classes=["person", "car"])
+        car = self._make_track_with_hist(tid=1, cls="car", hist=[(1.0, 480.0, 500.0), (1.1, 520.0, 500.0)], confirmed=True)
+        unconf = self._make_track_with_hist(tid=2, cls="person", hist=[(1.0, 480.0, 500.0), (1.1, 520.0, 500.0)], confirmed=False)
+        self.assertEqual(lc.update([car, unconf], (1000, 1000), now=1.1), [])
+
+    def test_40_diagonal_line_direction_with_in_point(self):
+        from analytics.lines import LineCounter
+
+        # Diagonal line from (0.2, 0.8) to (0.8, 0.2), in_point at (0.8, 0.8) (bottom-right)
+        ln = self._line(lid="diag", pts=((0.2, 0.8), (0.8, 0.2)), in_pt=(0.8, 0.8))
+        lc = LineCounter([ln], default_classes=["person"])
+        # Cross from top-left (400, 400) to bottom-right (600, 600) -> in
+        t1 = self._make_track_with_hist(tid=1, hist=[(1.0, 400.0, 400.0), (1.1, 600.0, 600.0)])
+        # Cross from bottom-right (600, 600) to top-left (400, 400) -> out
+        t2 = self._make_track_with_hist(tid=2, hist=[(1.0, 600.0, 600.0), (1.1, 400.0, 400.0)])
+        evs = lc.update([t1, t2], (1000, 1000), now=1.1)
+        self.assertEqual([(e.track.track_id, e.direction) for e in evs], [(1, "in"), (2, "out")])
+
+    def test_41_line_counts_queries_and_explain_uses_idx_events_type(self):
+        import sqlite3
+        import tempfile
+        from backend.queries import line_counts, line_counts_by_bucket
+        from database.event_repository import EventRepository
+        from database.models import Event
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "test.db"
+            repo = EventRepository(db_path)
+            samples = [
+                ("e1", "2026-12-21T10:05:00.000+09:00", "person", "door", "in"),
+                ("e2", "2026-12-21T10:15:00.000+09:00", "person", "door", "in"),
+                ("e3", "2026-12-21T10:20:00.000+09:00", "bicycle", "door", "out"),
+                ("e4", "2026-12-21T11:05:00.000+09:00", "person", "door", "out"),
+            ]
+            for eid, ts, cls, lid, d in samples:
+                repo.save(
+                    Event(
+                        event_id=eid,
+                        event_type="line_cross",
+                        class_name=cls,
+                        confidence=0.9,
+                        bbox=[0, 0, 10, 10],
+                        camera_id="cam-01",
+                        captured_at=ts,
+                        inference_ms=50.0,
+                        details={"line_id": lid, "line_name": "출입문", "direction": d, "track_id": 1},
+                    )
+                )
+
+            conn = sqlite3.connect(str(db_path))
+            conn.row_factory = sqlite3.Row
+            try:
+                counts = line_counts(conn, "2026-12-21T00:00:00+09:00", "2026-12-22T00:00:00+09:00")
+                by_key = {(r["line_id"], r["direction"], r["class_name"]): r["count"] for r in counts}
+                self.assertEqual(by_key[("door", "in", "person")], 2)
+                self.assertEqual(by_key[("door", "out", "bicycle")], 1)
+                self.assertEqual(by_key[("door", "out", "person")], 1)
+
+                buckets = line_counts_by_bucket(conn, "2026-12-21T00:00:00+09:00", "2026-12-22T00:00:00+09:00", bucket="hour")
+                b_map = {(r["bucket"], r["direction"], r["class_name"]): r["count"] for r in buckets}
+                self.assertEqual(b_map[("2026-12-21T10", "in", "person")], 2)
+                self.assertEqual(b_map[("2026-12-21T11", "out", "person")], 1)
+
+                plan = conn.execute(
+                    "EXPLAIN QUERY PLAN SELECT json_extract(details_json,'$.line_id'), "
+                    "json_extract(details_json,'$.direction'), class_name, COUNT(*) "
+                    "FROM events WHERE event_type='line_cross' AND captured_at >= ? AND captured_at < ? GROUP BY 1,2,3",
+                    ("2026-12-21T00:00:00+09:00", "2026-12-22T00:00:00+09:00"),
+                ).fetchall()
+                plan_str = " ".join(str(r[3]) for r in plan)
+                self.assertIn("idx_events_type", plan_str)
+            finally:
+                conn.close()
+
+    def test_42_analytics_json_format_atomic_write_filter_mode_and_error_safe(self):
+        import json
+        import tempfile
+        from analytics.status import build_analytics_status, write_analytics_status
+
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "analytics.json"
+            payload = build_analytics_status(
+                updated_at="2026-12-21T16:40:00.000+09:00",
+                instance_id="inst-1",
+                mode="filter",
+                fps=13.5,
+                infer_ms_avg=58.0,
+                analytics_ms_avg=0.0,
+                since="2026-12-21T16:00:00.000+09:00",
+            )
+            self.assertEqual(payload["tracks"], {})
+            self.assertEqual(payload["zones"], {})
+            self.assertEqual(payload["lines"], {})
+            self.assertTrue(write_analytics_status(p, payload))
+            self.assertTrue(p.is_file())
+            self.assertFalse(p.with_suffix(".json.tmp").exists())
+            loaded = json.loads(p.read_text(encoding="utf-8"))
+            self.assertEqual(loaded["mode"], "filter")
+
+            # Write failure (target is a directory) -> returns False without raising
+            bad_dir = Path(td) / "is_a_dir"
+            bad_dir.mkdir()
+            self.assertFalse(write_analytics_status(bad_dir, payload))
+
+    def test_43_build_system_status_analytics_summary_stale_and_missing(self):
+        from system_monitor.system_status import build_system_status
+
+        now_dt = datetime(2026, 12, 21, 16, 45, 0, tzinfo=KST)
+        stamp = now_dt.isoformat(timespec="seconds")
+        health = {"timestamp": stamp, "status": "ok", "ai_engine": "ok", "instance_id": "inst-1", "components": {"disk": {"status": "ok", "percent": 30}}}
+        fresh_an = {
+            "updated_at": stamp,
+            "mode": "track",
+            "fps": 13.4,
+            "tracks": {"person": 2, "car": 0},
+            "zones": {"entrance": {"name": "출입구", "occupancy": 1}},
+            "lines": {"door": {"name": "출입문", "in": 3, "out": 2}},
+        }
+        st1 = build_system_status(
+            sources={"health": health, "gateway_status": None, "uplink": None, "sensors": None, "analytics": fresh_an},
+            services=None,
+            now_dt=now_dt,
+            device_id="orangepi-01",
+        )
+        an1 = st1["components"]["ai_engine"]["analytics"]
+        self.assertEqual(an1["tracks_total"], 2)
+        self.assertEqual(an1["zones_occupied"], {"entrance": 1})
+        self.assertFalse(an1["stale"])
+        self.assertEqual(st1["overall"], "ok")
+
+        # Stale analytics -> stale=True, overall still ok
+        stale_an = dict(fresh_an, updated_at=(now_dt - timedelta(seconds=60)).isoformat(timespec="seconds"))
+        st2 = build_system_status(
+            sources={"health": health, "gateway_status": None, "uplink": None, "sensors": None, "analytics": stale_an},
+            services=None,
+            now_dt=now_dt,
+            device_id="orangepi-01",
+            stale_sec=30.0,
+        )
+        self.assertTrue(st2["components"]["ai_engine"]["analytics"]["stale"])
+        self.assertEqual(st2["overall"], "ok")
+
+        # Missing analytics -> analytics is None, overall still ok
+        st3 = build_system_status(
+            sources={"health": health, "gateway_status": None, "uplink": None, "sensors": None, "analytics": None},
+            services=None,
+            now_dt=now_dt,
+            device_id="orangepi-01",
+        )
+        self.assertIsNone(st3["components"]["ai_engine"]["analytics"])
+        self.assertEqual(st3["overall"], "ok")
+
+    def test_44_config_check_line_validation_and_zone_id_conflict(self):
+        base = yaml.safe_load((self.ROOT / "config" / "config.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(validate_config(base), [])
+
+        # in_point lying on the line
+        c1 = copy.deepcopy(base)
+        c1["analytics"]["lines"][0]["in_point"] = [0.50, 0.60]
+        self.assertTrue(any("not lie on the line" in e for e in validate_config(c1)))
+
+        # line id conflicts with zone id ("entrance")
+        c2 = copy.deepcopy(base)
+        c2["analytics"]["lines"][0]["id"] = "entrance"
+        self.assertTrue(any("duplicate" in e for e in validate_config(c2)))
+
+        # two identical endpoints
+        c3 = copy.deepcopy(base)
+        c3["analytics"]["lines"][0]["points"] = [[0.5, 0.5], [0.5, 0.5]]
+        self.assertTrue(any("distinct" in e for e in validate_config(c3)))
+
+        # invalid status_interval_sec
+        c4 = copy.deepcopy(base)
+        c4["analytics"]["status_interval_sec"] = 0.05
+        self.assertTrue(validate_config(c4))
 
 
 if __name__ == "__main__":

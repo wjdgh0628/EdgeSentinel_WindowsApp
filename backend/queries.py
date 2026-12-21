@@ -418,3 +418,73 @@ def resolve_snapshot(
     if not candidate.is_file():
         return None
     return candidate
+
+
+def line_counts(
+    conn: sqlite3.Connection,
+    from_ts: str,
+    to_ts: str,
+    line_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    sql = (
+        "SELECT json_extract(details_json, '$.line_id') AS line_id, "
+        "       json_extract(details_json, '$.direction') AS direction, "
+        "       class_name, COUNT(*) AS cnt "
+        "FROM events "
+        "WHERE event_type = 'line_cross' AND captured_at >= ? AND captured_at < ?"
+    )
+    params: List[Any] = [from_ts, to_ts]
+    if line_id is not None:
+        sql += " AND json_extract(details_json, '$.line_id') = ?"
+        params.append(line_id)
+    sql += " GROUP BY 1, 2, 3 ORDER BY 1, 2, 3"
+    rows = conn.execute(sql, params).fetchall()
+    return [
+        {
+            "line_id": r["line_id"],
+            "direction": r["direction"],
+            "class_name": r["class_name"],
+            "count": int(r["cnt"]),
+        }
+        for r in rows
+    ]
+
+
+def line_counts_by_bucket(
+    conn: sqlite3.Connection,
+    from_ts: str,
+    to_ts: str,
+    bucket: str = "hour",
+    line_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    if bucket == "hour":
+        prefix_len = 13  # YYYY-MM-DDTHH
+    elif bucket == "day":
+        prefix_len = 10  # YYYY-MM-DD
+    else:
+        raise InvalidParameterError(f"Unsupported line bucket: {bucket!r} (allowed: 'hour', 'day')")
+
+    sql = (
+        f"SELECT substr(captured_at, 1, {prefix_len}) AS bucket, "
+        "       json_extract(details_json, '$.line_id') AS line_id, "
+        "       json_extract(details_json, '$.direction') AS direction, "
+        "       class_name, COUNT(*) AS cnt "
+        "FROM events "
+        "WHERE event_type = 'line_cross' AND captured_at >= ? AND captured_at < ?"
+    )
+    params: List[Any] = [from_ts, to_ts]
+    if line_id is not None:
+        sql += " AND json_extract(details_json, '$.line_id') = ?"
+        params.append(line_id)
+    sql += " GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4"
+    rows = conn.execute(sql, params).fetchall()
+    return [
+        {
+            "bucket": r["bucket"],
+            "line_id": r["line_id"],
+            "direction": r["direction"],
+            "class_name": r["class_name"],
+            "count": int(r["cnt"]),
+        }
+        for r in rows
+    ]
