@@ -98,3 +98,33 @@
   2. `sudo scripts/install.sh --dry-run` → `1차 실행`(유닛 백업·복사, `/etc/edgesentinel/` `700` 및 `uplink.env`/`backend.env` `600` 생성, `daemon-reload`, `enable`) → `2차 실행`(전 유닛 "변경 없음", `.env` 보존) (**통과**)
   3. `sudo systemctl start edgesentinel-backup.service` → `data/backups/edgesentinel-20261221-150914.db` (`2,187,264` bytes, `141.2ms`, `pruned=0`) 생성 및 journald JSON 로그 확인, `systemctl list-timers`에 `edgesentinel-backup.timer` 활성 확인 (**통과**)
   4. 설정 오류 복사본(`/tmp/bad_cfg.yaml`, `op: ==`) → `check_config.py` 종료 코드 `2` 확인 후 복사본 삭제 (**통과**)
+
+## Day 5: 통합 테스트 및 실기기 7개 시나리오 최종 검증 (2026-12-21)
+
+- **자동 통합 테스트 (`tests/test_week6_integration.py`, 6건):**
+  1. `test_01_sensor_alert_full_lifecycle_uplink_status_and_api`: 정상→초과→히스테리시스→정상 전체 흐름, `sensor_alert`/`sensor_alert_cleared` 1건씩, `details.alert_event_id` 연결, 가짜 업링크 중복 0, `sensor_alert_active:<id>` 경고 생성·해제, `/api/events`·`/api/sensors` 확인
+  2. `test_02_alert_state_persists_across_gateway_restart`: 초과 상태에서 게이트웨이 구성요소 재생성 후 추가 알림 0, 정상값에서 `cleared` 1건
+  3. `test_03_retention_cleanup_preserves_open_alert_and_api_consistency`: 100일 전 일반 이벤트·스냅샷 삭제, 100일 전 열린 알림 원본 보호, `/api/events` 커서 페이지네이션 및 `/api/stats` 정합성 확인
+  4. `test_04_uplink_age_limit_filters_expired_and_emits_warning`: 100시간 전 미전달 이벤트 제외, 1시간 전 이벤트만 전달, `expired=1` 및 `uplink_backlog_expired` 경고 확인
+  5. `test_05_backup_file_readable_by_backend_app`: `backup_database()` 사본을 백엔드 `db_path`로 열어 `/api/events`·`/api/sensors` 정상 조회 확인
+  6. `test_06_gateway_config_check_rejects_bad_and_allows_good`: 잘못된 규칙 설정 시 게이트웨이 `main()` 종료 코드 `2`, 정상 설정 시 초기화 진행 확인
+- **전체 단위·통합 테스트 결과:**
+  - 명령: `python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py tests/test_week5_backend.py tests/test_week5_integration.py tests/test_week6.py tests/test_week6_integration.py`
+  - 결과: **155/155 통과 (`4.522s`)**
+
+### 실기기 7개 시나리오 짧은 검증 결과 (`2026-12-21 15:14:29 ~ 15:42:00 KST`)
+
+- **사전 상태 (`15:14:29 KST`):** 5종 서비스 `active`, `overall=ok`, `events=2,802`, `sensor_readings=2,237`, `data/edgesentinel.db` `2,191,360` bytes (`2.1 MB`), `uplink.backlog=435`, `uplink.expired=0`
+
+| # | 시나리오 | 시각 (KST) | 핵심 명령 / 관찰 결과 | 판정 |
+| --- | --- | --- | --- | --- |
+| 1 | 센서 알림 진입·유지·해제 | `15:14:29 ~ 15:14:35` | `sim_sensor.py --sensor-id env-w6d5a --count 8 --spike-at 3 --spike-count 4 --spike-value 43` → `sensor_alert` 1건(`f25ebad9-...`, `43.0°C`) + `sensor_alert_cleared` 1건(`7fbd1486-...`, `alert_event_id=f25ebad9-...`), 유지 중 추가 0건 | **통과** |
+| 2 | 알림 중 게이트웨이 재시작 | `15:14:36 ~ 15:14:53` | `env-w6d5b` 초과 진입(`sensor_alert_active:env-w6d5b` 경고 확인) → `systemctl restart edgesentinel-gateway` → `45°C` 3건 추가 시 알림 0건 → `24°C` 2건 시 `cleared` 1건(`d81847b4-...`) | **통과** |
+| 3 | 알림 업링크 (1884) | `15:15:44 ~ 15:16:43` | 임시 1884 브로커 + `uplink.enabled: true` → `env-w6d5u` 스파이크·해제 → 49초 만에 444건 소진(중복 **0건**), `env-w6d5u` `sensor_alert`/`sensor_alert_cleared` 모두 `details` 포함 수신 확인 후 `uplink.enabled: false` 원복 | **통과** |
+| 4 | LAN 인증 (PC → 1885) | `15:15:00 ~ 15:15:44` | 외부 PC에서 `10.1.204.165:1885`: 익명(`rc=5`)·오답 비밀번호(`rc=5`) 거부, 타 센서 토픽(`env-01`) ACL 차단(`39`→`39` 불변), 정상 계정(`env-lan-01`) 저장(`3`→`4`) | **통과** |
+| 5 | 백업·복원 리허설 | `15:14:54` | `systemctl start edgesentinel-backup.service` → `edgesentinel-20261221-151454.db` (`2,195,456` bytes, `130.3ms`), `/tmp` 사본 `PRAGMA integrity_check=[('ok',)]`, `events=2,806` (백업 직전 라이브 `2,806`과 정확히 일치) | **통과** |
+| 6 | 설치 멱등성 | `15:14:54 ~ 15:14:56` | `sudo scripts/install.sh` 2회 연속 실행 → 2회차 전 유닛 `변경 없음`, `/etc/edgesentinel/*.env` 보존, 5종 서비스 모두 `active` 유지 | **통과** |
+| 7 | 재부팅 1회 | `15:39:34 ~ 15:42:00` | `env-w6d5boot` `alert` 상태로 `sudo reboot`(`15:39:38`, `uptime -s=15:39:53`) → 5종 서비스 + `backup.timer` 모두 `active`, `127.0.0.1:1883`·`0.0.0.0:1885` 리스너, `env-w6d5boot` `alert` 상태 및 `sensor_alert_active` 경고 유지, DB `events=2,856`/`readings=2,260` 무손실 보존 확인 후 정상값으로 해제 | **통과** |
+
+- **발견한 문제 및 조치:**
+  - 없음 (7개 실기기 시나리오 및 155개 자동 테스트 전 항목 통과; Orange Pi에 `sqlite3` CLI가 미설치되어 있어 `docs/operations.md`의 복원·VACUUM 확인 명령을 Python `sqlite3` 모듈 기준으로 기재함).

@@ -12,7 +12,7 @@ USB Camera (/dev/video0, MJPG 1280x720 @ 30fps)
          │       └──> recovery_manager -> edgesentinel/system/recovery (stalled 감지 -> SIGKILL -> systemd 재시작)
          ├──> MQTT (로컬): edgesentinel/ai/detection, edgesentinel/ai/event (QoS 1 PUBACK)
          └──> edgesentinel-gateway (UplinkBridge) -> 상위 MQTT: edgesentinel/{device_id}/ai/event (DB outbox store-and-forward)
-External Sensors / sim_sensor.py -> 로컬 MQTT (edgesentinel/sensor/+/data)
+External LAN Sensors (:1885 비밀번호+ACL) / sim_sensor.py -> Mosquitto (:1883 루프백, edgesentinel/sensor/+/data)
     -> edgesentinel-gateway (SensorInboxProcessor -> SQLite sensor_inbox / sensor_readings + sensor_alert -> 상위 업링크)
 SQLite (WAL, mode=ro) + /dev/shm/edgesentinel/*.json
     -> edgesentinel-backend (FastAPI 읽기 전용 REST API + 단일 파일 대시보드 /)
@@ -43,11 +43,11 @@ EdgeSentinel/
 ├── recovery_manager/      # policy.py, main.py
 ├── backend/               # app.py, settings.py, db.py(mode=ro), queries.py, timeutil.py, main.py, static/index.html
 ├── iot_gateway/           # mqtt_client.py, shm.py, status.py, uplink.py, sensors.py, main.py
-├── deploy/                # edgesentinel-{ai,monitor,recovery,gateway,backend}.service
+├── deploy/                # 서비스 5종 + backup.{service,timer}, mosquitto/, journald/
 ├── config/config.yaml     # 단일 설정 파일
-├── scripts/               # init_db, inspect_events, collect_calib, verify_npu_detector, verify_mqtt, sim_sensor, show_status
-├── tests/                 # 단위·통합 테스트(149개) + 실기기 통합 테스트(2개)
-├── docs/                  # api.md, mqtt_topics.md, model_card.md, week2~5_results.md
+├── scripts/               # install.sh, check_config.py, backup_db.py, sensor_user.sh, sim_sensor.py, show_status.py 등
+├── tests/                 # 단위·통합 테스트(155개) + 실기기 통합 테스트(2개)
+├── docs/                  # operations.md, security.md, api.md, mqtt_topics.md, model_card.md, week2~6_results.md
 └── requirements.txt
 ```
 
@@ -110,8 +110,8 @@ ssh -L 8000:127.0.0.1:8000 orangepi@<ORANGEPI_IP>
 ## 4. 테스트 실행
 
 ```bash
-# 단위·통합 테스트 (Mock 기반 — 149/149 통과)
-python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py tests/test_week5_backend.py tests/test_week5_integration.py tests/test_week6.py -v
+# 단위·통합 테스트 (Mock 기반 — 155/155 통과)
+python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py tests/test_week5_backend.py tests/test_week5_integration.py tests/test_week6.py tests/test_week6_integration.py -v
 
 # 실기기 통합 테스트 (서비스 중지 상태에서 실행)
 python3 -m unittest tests/test_hardware_integration.py -v
