@@ -20,6 +20,8 @@ VALID_STATUSES = frozenset({
     "disabled",
     "stale",
     "none",
+    "error",
+    "missing",
 })
 
 SOURCES: Dict[str, str] = {
@@ -84,6 +86,20 @@ def _norm_status(val: Any, default: str = "unknown") -> str:
     return s if s in VALID_STATUSES else default
 
 
+def _with_norm_status(base: Dict[str, Any], raw_val: Any, default: str = "unknown") -> Dict[str, Any]:
+    out = dict(base)
+    if raw_val is None:
+        out["status"] = default
+        return out
+    s = str(raw_val)
+    if s in VALID_STATUSES:
+        out["status"] = s
+    else:
+        out["status"] = "unknown"
+        out["raw_status"] = s
+    return out
+
+
 def build_system_status(
     sources: Dict[str, Optional[Dict[str, Any]]],
     services: Optional[Dict[str, str]],
@@ -123,33 +139,31 @@ def build_system_status(
         overall = _norm_status(health.get("status"), "unknown")
         h_comps = health.get("components") if isinstance(health.get("components"), dict) else {}
 
-        ai_comp = {
-            "status": _norm_status(health.get("ai_engine"), "unknown"),
-            "instance_id": health.get("instance_id"),
-        }
+        ai_comp = _with_norm_status({"instance_id": health.get("instance_id")}, health.get("ai_engine"))
 
         raw_npu = h_comps.get("npu") if isinstance(h_comps.get("npu"), dict) else {}
-        npu_comp = {**raw_npu, "status": _norm_status(raw_npu.get("status"), "unknown")}
+        npu_comp = _with_norm_status(raw_npu, raw_npu.get("status"))
 
         raw_cam = h_comps.get("camera") if isinstance(h_comps.get("camera"), dict) else {}
-        cam_comp = {**raw_cam, "status": _norm_status(raw_cam.get("status"), "unknown")}
+        cam_comp = _with_norm_status(raw_cam, raw_cam.get("status"))
 
         raw_mqtt = h_comps.get("mqtt") if isinstance(h_comps.get("mqtt"), dict) else {}
-        mqtt_status = _norm_status(raw_mqtt.get("status"), "unknown")
         broker_conn = gw.get("broker_connected") if gw is not None else raw_mqtt.get("connected")
-        mqtt_comp = {
-            "status": mqtt_status,
-            "broker_connected": bool(broker_conn) if broker_conn is not None else None,
-        }
+        mqtt_comp = _with_norm_status(
+            {"broker_connected": bool(broker_conn) if broker_conn is not None else None},
+            raw_mqtt.get("status"),
+        )
 
         raw_disk = h_comps.get("disk") if isinstance(h_comps.get("disk"), dict) else {}
-        storage_comp = {
-            "status": _norm_status(raw_disk.get("status"), "unknown"),
-            "disk_percent": raw_disk.get("percent"),
-            "unpublished_count": gw.get("unpublished_count") if gw is not None else None,
-            "spool_count": gw.get("spool_count") if gw is not None else None,
-            "last_published_at": gw.get("last_published_at") if gw is not None else None,
-        }
+        storage_comp = _with_norm_status(
+            {
+                "disk_percent": raw_disk.get("percent"),
+                "unpublished_count": gw.get("unpublished_count") if gw is not None else None,
+                "spool_count": gw.get("spool_count") if gw is not None else None,
+                "last_published_at": gw.get("last_published_at") if gw is not None else None,
+            },
+            raw_disk.get("status"),
+        )
         if gw is not None and isinstance(gw.get("spool_count"), int) and gw["spool_count"] > 0:
             warnings.append("spool_pending")
 
@@ -279,19 +293,15 @@ class ServiceChecker:
 
     def check(self) -> Optional[Dict[str, str]]:
         now = self._clock()
-        if (
-            self._last_ts is not None
-            and self._cached is not None
-            and (now - self._last_ts) < self.interval_sec
-        ):
-            return dict(self._cached)
+        if self._last_ts is not None and (now - self._last_ts) < self.interval_sec:
+            return dict(self._cached) if self._cached is not None else None
 
         cmd = ["systemctl", "is-active", *self.UNITS]
         try:
             proc = self._runner(cmd, capture_output=True, text=True, timeout=3, check=False)
             lines = (proc.stdout or "").splitlines()
             if not lines:
-                self._last_ts = None
+                self._last_ts = now
                 self._cached = None
                 return None
             result: Dict[str, str] = {}
@@ -302,6 +312,6 @@ class ServiceChecker:
             self._cached = result
             return dict(result)
         except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
-            self._last_ts = None
+            self._last_ts = now
             self._cached = None
             return None

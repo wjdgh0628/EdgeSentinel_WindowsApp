@@ -237,5 +237,41 @@ class TestWeek5Day1SystemStatus(unittest.TestCase):
             self.assertNotIn(forbidden, imported)
 
 
+    def test_10_npu_error_camera_missing_and_raw_status_preserved(self):
+        sources = _make_valid_sources(self.now)
+        sources["health"]["status"] = "degraded"
+        sources["health"]["components"]["npu"]["status"] = "error"
+        sources["health"]["components"]["camera"]["status"] = "missing"
+        res = build_system_status(sources, _make_services_ok(), self.now, "orangepi-01")
+        self.assertEqual(res["overall"], "degraded")
+        self.assertEqual(res["components"]["npu"]["status"], "error")
+        self.assertEqual(res["components"]["camera"]["status"], "missing")
+        self.assertNotIn("raw_status", res["components"]["npu"])
+
+        # Unknown/unexpected status is normalized to unknown while preserving raw_status
+        sources["health"]["components"]["npu"]["status"] = "weird"
+        res_weird = build_system_status(sources, _make_services_ok(), self.now, "orangepi-01")
+        self.assertEqual(res_weird["components"]["npu"]["status"], "unknown")
+        self.assertEqual(res_weird["components"]["npu"]["raw_status"], "weird")
+
+    def test_11_service_checker_caches_failure_for_interval(self):
+        now = 100.0
+        runner = MagicMock(side_effect=subprocess.TimeoutExpired(cmd=["systemctl"], timeout=3))
+        checker = ServiceChecker(interval_sec=30.0, runner=runner, clock=lambda: now)
+
+        self.assertIsNone(checker.check())
+        self.assertEqual(runner.call_count, 1)
+
+        # Within 30s -> cached None, no second subprocess call
+        now = 120.0
+        self.assertIsNone(checker.check())
+        self.assertEqual(runner.call_count, 1)
+
+        # After 30s -> retried
+        now = 131.0
+        self.assertIsNone(checker.check())
+        self.assertEqual(runner.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -267,7 +267,8 @@
 ```
 
 ### 상태 문자열 및 집계 규칙
-- **허용 상태 집합:** `ok`, `degraded`, `stalled`, `starting`, `unknown`, `connected`, `disconnected`, `disabled`, `stale`, `none`
+- **허용 상태 집합:** `ok`, `degraded`, `stalled`, `starting`, `unknown`, `connected`, `disconnected`, `disabled`, `stale`, `none`, `error`(NPU 점검 실패, 대시보드 색: 빨강), `missing`(카메라 장치 없음, 대시보드 색: 주황)
+  - 집합에 없는 예상 외 상태 값이 들어오면 `status`는 `unknown`으로 정규화하되 원래 값을 `raw_status` 필드에 보존합니다.
 - **원본 누락·stale:** 원본 파일이 없거나 `stale`(기본 30초, `sensors`는 `sensors.stale_sec + 30`초)이면 해당 컴포넌트는 `{"status": "unknown", "reason": "source_missing|source_stale"}`로 표시됩니다.
 - **`overall`:** `health.status`를 그대로 따릅니다. `health.json`이 없거나 stale이면 `"unknown"`입니다.
 - **`warnings` 전용 항목 (`overall` 불변):** `uplink_disconnected`, `uplink_backlog_high`(≥100), `sensors_stale`, `sensor_inbox_backlog`, `sensor_db_failed`, `sensor_queue_dropped`, `spool_pending`, `source_stale:<name>`, `service_inactive:<unit>` (`edgesentinel-backend`는 선택 서비스로 경고 제외).

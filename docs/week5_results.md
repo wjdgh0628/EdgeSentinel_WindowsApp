@@ -17,3 +17,9 @@
   3. **gateway 중지 후 40초 (`11:21:15 ~ 11:21:57 KST`):** `edgesentinel-gateway` 중지 40초 후 `show_status.py`에서 `uplink: unknown (source_stale)`, `warnings: [source_stale:uplink, sensors_stale, service_inactive:edgesentinel-gateway]`, `overall: ok` 유지 확인 *(참고: `sensors`는 `sensors_stale_sec=90초` 기준이므로 40초 시점에는 아직 `source_stale` 미도달)* → 재시작 복구 (**통과**)
   4. **로컬 mosquitto 중지 (`11:22:02 ~ 11:22:22 KST`):** `systemctl stop mosquitto` 10초 후 `/dev/shm/edgesentinel/system_status.json`에서 `overall: degraded`, `mqtt: {status: disconnected, broker_connected: false}` 확인 → `mosquitto` 재시작 후 `overall: ok`, `mqtt: {status: ok, broker_connected: true}` 복귀 확인 (**통과**)
   5. **서비스 4종 확인 (`11:22:22 KST`):** `edgesentinel-ai`, `edgesentinel-monitor`, `edgesentinel-recovery`, `edgesentinel-gateway` 모두 `active` (**통과**)
+
+### Day 1 보완 (2026-12-21)
+
+- `system_monitor/system_status.py`: `VALID_STATUSES`에 `error`(NPU 점검 실패), `missing`(카메라 장치 없음)을 추가하고, 미등록 상태는 `status: "unknown"`으로 정규화하되 원래 값을 `raw_status` 필드에 보존하도록 수정. `ServiceChecker`의 `systemctl` 타임아웃/오류 실패 결과(`None`)도 `interval_sec`(30초) 동안 캐시해 모니터 루프 블로킹을 방지.
+- 단위 테스트: **82/82 통과** (`tests/test_week5.py`에 `error`/`missing`/`raw_status` 보존 및 `ServiceChecker` 실패 캐시 테스트 2건 추가).
+- 실기기 확인: `edgesentinel-monitor` 재시작 후 `python3 scripts/show_status.py` 정상 출력 확인.
