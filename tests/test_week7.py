@@ -370,7 +370,7 @@ class TestWeek7Day2ZonesAndSnapshots(unittest.TestCase):
     def test_20_zone_exit_and_reenter_with_exit_event(self):
         from analytics.zones import ZoneMonitor
 
-        zm = ZoneMonitor([self._zone(dwell=0.0, exit_ev=True)], default_classes=["person"], min_frames=3)
+        zm = ZoneMonitor([self._zone(dwell=0.0, exit_ev=True)], default_classes=["person"], min_frames=3, exit_grace_sec=2.0)
         tr = self._track(box=(100, 300, 200, 600))
         box_in = [100, 300, 200, 600]
         box_out = [700, 100, 800, 300]
@@ -380,7 +380,7 @@ class TestWeek7Day2ZonesAndSnapshots(unittest.TestCase):
         for t in (0, 1, 2):
             tr.bbox = box_in
             evs.extend(zm.update([tr], [], (1000, 1000), now=float(t)))
-        # Exit (t=5,6,7 -> dwell=7.0)
+        # Exit: outside_since=5.0, grace 2.0s completes at t=7.0 -> dwell = outside_since - entered_at = 5.0
         for t in (5, 6, 7):
             tr.bbox = box_out
             evs.extend(zm.update([tr], [], (1000, 1000), now=float(t)))
@@ -390,7 +390,7 @@ class TestWeek7Day2ZonesAndSnapshots(unittest.TestCase):
             evs.extend(zm.update([tr], [], (1000, 1000), now=float(t)))
 
         self.assertEqual([e.kind for e in evs], ["enter", "exit", "enter"])
-        self.assertEqual(evs[1].dwell_sec, 7.0)
+        self.assertEqual(evs[1].dwell_sec, 5.0)
 
     def test_21_zone_occlusion_keeps_state_removed_triggers_exit(self):
         from analytics.zones import ZoneMonitor
@@ -398,14 +398,15 @@ class TestWeek7Day2ZonesAndSnapshots(unittest.TestCase):
         zm = ZoneMonitor([self._zone(dwell=0.0, exit_ev=True)], default_classes=["person"], min_frames=3)
         tr = self._track(box=(100, 300, 200, 600))
         for t in (0, 1, 2):
+            tr.last_seen = float(t)
             zm.update([tr], [], (1000, 1000), now=float(t))
         # Occluded frames: not in tracks, not in removed -> still inside, no exit
         self.assertEqual(zm.update([], [], (1000, 1000), now=3.0), [])
         self.assertEqual(tr.meta["zones"]["z1"]["state"], "inside")
-        # Track removed -> exit fired
+        # Track removed at t=5.0 (last_seen=2.0) -> dwell based on last_seen (2.0), not removal time (5.0)
         ex = zm.update([], [tr], (1000, 1000), now=5.0)
         self.assertEqual([e.kind for e in ex], ["exit"])
-        self.assertEqual(ex[0].dwell_sec, 5.0)
+        self.assertEqual(ex[0].dwell_sec, 2.0)
         self.assertEqual(tr.meta["zones"]["z1"]["state"], "outside")
 
     def test_22_zone_class_filter_ignores_car_in_person_zone(self):
@@ -521,6 +522,130 @@ class TestWeek7Day2ZonesAndSnapshots(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertTrue(out.is_file())
+
+
+
+    def test_28_edge_jitter_12px_30s_emits_1_enter_and_1_dwell(self):
+        import random
+        from analytics.zones import ZoneConfig, ZoneMonitor
+
+        rng = random.Random(1)
+        # Zone bottom edge at y=0.78 -> 780px on 1000px height
+        z = ZoneConfig(
+            id="entrance",
+            name="출입구",
+            polygon=[(0.25, 0.35), (0.65, 0.35), (0.65, 0.78), (0.25, 0.78)],
+            classes=["person"],
+            enter_event=True,
+            dwell_sec=20.0,
+            exit_event=True,
+        )
+        zm = ZoneMonitor([z], default_classes=["person"], min_frames=3, exit_grace_sec=2.0)
+        tr = self._track(box=(400, 400, 500, 770))
+
+        evs = []
+        dt = 1.0 / 13.0
+        for i in range(13 * 30):
+            t = i * dt
+            # First 5 frames solidly inside so entry confirms, then jitter +-12px around y=780 edge
+            y2 = 770 if i < 5 else int(round(780 + rng.gauss(0.0, 12.0)))
+            tr.bbox = [400, 400, 500, y2]
+            tr.last_seen = t
+            evs.extend(zm.update([tr], [], (1000, 1000), now=t))
+
+        kinds = [e.kind for e in evs]
+        self.assertEqual(kinds, ["enter", "dwell"])
+        self.assertAlmostEqual(evs[1].dwell_sec, 20.0, delta=0.5)
+
+    def test_29_real_exit_2_5s_then_reenter_emits_2_enter_and_1_exit(self):
+        from analytics.zones import ZoneMonitor
+
+        zm = ZoneMonitor([self._zone(dwell=0.0, exit_ev=True)], default_classes=["person"], min_frames=3, exit_grace_sec=2.0)
+        tr = self._track(box=(100, 300, 200, 600))
+        box_in = [100, 300, 200, 600]
+        box_out = [700, 100, 800, 300]
+
+        evs = []
+        # Enter at t=0.0..0.2
+        for i in range(5):
+            tr.bbox = box_in
+            evs.extend(zm.update([tr], [], (1000, 1000), now=i * 0.1))
+        # Leave at t=5.0 for 2.5s (t=5.0..7.5)
+        for i in range(26):
+            tr.bbox = box_out
+            evs.extend(zm.update([tr], [], (1000, 1000), now=5.0 + i * 0.1))
+        # Return at t=8.0..8.3
+        for i in range(4):
+            tr.bbox = box_in
+            evs.extend(zm.update([tr], [], (1000, 1000), now=8.0 + i * 0.1))
+
+        self.assertEqual([e.kind for e in evs], ["enter", "exit", "enter"])
+        # dwell_sec based on outside_since (5.0) - entered_at (0.0) = 5.0
+        self.assertEqual(evs[1].dwell_sec, 5.0)
+
+    def test_30_brief_exit_1_5s_within_grace_keeps_inside_and_dwell(self):
+        from analytics.zones import ZoneMonitor
+
+        zm = ZoneMonitor([self._zone(dwell=20.0, exit_ev=True)], default_classes=["person"], min_frames=3, exit_grace_sec=2.0)
+        tr = self._track(box=(100, 300, 200, 600))
+        box_in = [100, 300, 200, 600]
+        box_out = [700, 100, 800, 300]
+
+        evs = []
+        for i in range(250):  # 25.0s at 10fps
+            t = i * 0.1
+            # Step out from t=10.0 to t=11.5 (1.5s < 2.0s grace)
+            tr.bbox = box_out if (10.0 <= t < 11.5) else box_in
+            evs.extend(zm.update([tr], [], (1000, 1000), now=t))
+
+        self.assertEqual([e.kind for e in evs], ["enter", "dwell"])
+        self.assertAlmostEqual(evs[1].dwell_sec, 20.0, delta=0.2)
+
+    def test_31_same_scenario_7fps_and_15fps_identical_event_counts(self):
+        from analytics.zones import ZoneMonitor
+
+        def run_at(fps):
+            zm = ZoneMonitor([self._zone(dwell=10.0, exit_ev=True)], default_classes=["person"], min_frames=3, exit_grace_sec=2.0)
+            tr = self._track(box=(100, 300, 200, 600))
+            box_in = [100, 300, 200, 600]
+            box_out = [700, 100, 800, 300]
+            evs = []
+            dt = 1.0 / fps
+            t = 0.0
+            while t <= 22.0:
+                # 0..12s inside (dwell at 10s), 12..13s brief out (grace), 13..15s in, 15..18s real out (exit), 18..22s re-enter
+                if (12.0 <= t < 13.0) or (15.0 <= t < 18.0):
+                    tr.bbox = box_out
+                else:
+                    tr.bbox = box_in
+                evs.extend(zm.update([tr], [], (1000, 1000), now=t))
+                t += dt
+            return [e.kind for e in evs]
+
+        self.assertEqual(run_at(7.0), ["enter", "dwell", "exit", "enter"])
+        self.assertEqual(run_at(15.0), ["enter", "dwell", "exit", "enter"])
+
+    def test_32_removed_track_dwell_uses_last_seen_and_config_check_grace(self):
+        from analytics.zones import ZoneMonitor
+
+        zm = ZoneMonitor([self._zone(dwell=0.0, exit_ev=True)], default_classes=["person"], min_frames=1, exit_grace_sec=2.0)
+        tr = self._track(box=(100, 300, 200, 600))
+        tr.last_seen = 10.0
+        zm.update([tr], [], (1000, 1000), now=10.0)
+        tr.last_seen = 18.5
+        zm.update([tr], [], (1000, 1000), now=18.5)
+        # Removed at t=20.0 (1.5s after last_seen) -> dwell should be 18.5 - 10.0 = 8.5, NOT 10.0
+        ex = zm.update([], [tr], (1000, 1000), now=20.0)
+        self.assertEqual(len(ex), 1)
+        self.assertEqual(ex[0].dwell_sec, 8.5)
+
+        base = yaml.safe_load((self.ROOT / "config" / "config.yaml").read_text(encoding="utf-8"))
+        c_neg = copy.deepcopy(base)
+        c_neg["analytics"]["zone_exit_grace_sec"] = -0.5
+        self.assertTrue(validate_config(c_neg))
+        c_hi = copy.deepcopy(base)
+        c_hi["analytics"]["zone_exit_grace_sec"] = 31.0
+        self.assertTrue(validate_config(c_hi))
 
 
 if __name__ == "__main__":

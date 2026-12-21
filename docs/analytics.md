@@ -22,7 +22,7 @@
 - **임계값 적용 방식:** 확정 트랙 중 `best_confidence >= threshold_for(class)`를 충족한 트랙만 `ZoneMonitor.update()`에 전달합니다.
 - **진입 (`zone_enter`):** 기준점이 구역 안쪽에 `analytics.zone_min_frames`(기본 3) 프레임 연속 위치하면 `inside`로 확정하고 `zone_enter` 1건을 생성합니다(`entered_at`은 확정 시각이 아니라 **처음 안쪽에 들어온 프레임 시각**). 서비스 시작 시 이미 구역 안에 서 있는 트랙도 동일하게 진입으로 처리합니다.
 - **체류 (`zone_dwell`):** `inside` 상태에서 `now - entered_at >= dwell_sec`에 도달하면 트랙·구역당 1회 `zone_dwell`을 생성합니다(`dwell_sec: 0`이면 비활성).
-- **이탈 (`zone_exit`):** 바깥 판정이 `zone_min_frames` 프레임 연속되거나 트랙이 만료 삭제(`removed`)되면 `outside`로 전환합니다. `exit_event: true`일 때만 `zone_exit`(`details.dwell_sec` 포함)을 생성하며, 이탈 후 같은 트랙이 다시 들어오면 `zone_enter`가 다시 1건 생성됩니다.
+- **이탈 (`zone_exit`, 시간 기준 유예):** 진입 디바운스는 `zone_min_frames`(기본 3프레임 연속)를 유지하고, 이탈은 fps 변화와 경계 흔들림에 강한 시간 기준 `analytics.zone_exit_grace_sec`(기본 `2.0`초)을 사용합니다. `inside` 상태에서 처음 바깥으로 판정된 시각(`outside_since`) 이후 안쪽 판정 없이 `zone_exit_grace_sec` 이상 경과하면 `outside`로 전환하며, 유예 중에는 계속 `inside`로 취급해 체류 타이머(`zone_dwell`)를 끊지 않습니다. 이탈 시 `dwell_sec`은 `outside_since - entered_at`(트랙 만료 삭제 시에는 `last_seen - entered_at`)으로 계산합니다. `exit_event: true`일 때만 `zone_exit`을 생성합니다.
 - **가림 유지:** 매칭되지 않은(가려진) 프레임에서는 구역 상태를 바꾸지 않으며, `max_missed_sec`를 넘어 트랙이 삭제될 때 비로소 이탈로 처리합니다.
 
 ## 4. 설정 예시 (`config/config.yaml`)
@@ -42,6 +42,7 @@ analytics:
     min_hits: 3
     max_missed_sec: 1.0
   zone_min_frames: 3
+  zone_exit_grace_sec: 2.0
   zones:
     - id: "entrance"
       name: "출입구"
@@ -71,4 +72,4 @@ sudo systemctl start edgesentinel-ai
 
 - **가림(Occlusion):** 1초(`max_missed_sec`) 넘게 완전히 가려졌다 나타나면 새 `track_id`가 부여되어 `person_detected`/`zone_enter`가 다시 1건 생길 수 있습니다.
 - **원근 효과:** 카메라에서 먼 영역은 화면상 픽셀 높이가 작으므로, 먼 곳의 구역 다각형은 실제 바닥 면적에 맞춰 더 작고 위쪽에 배치해야 합니다.
-- **초근접 촬영:** 사람이 카메라 바로 앞에서 화면 대부분을 채우면 탐지 박스가 불안정해지거나 2개로 쪼개질 수 있습니다. 가능하면 전신(머리~발)이 프레임 안에 들어오는 거리(3m 이상)에 카메라를 설치하는 것이 좋습니다.
+- **초근접 촬영 및 발 가림:** 발이 화면 밖으로 잘려 박스 아래쪽(`y2`)이 프레임 하단 끝에 붙거나 책상 등에 가려지면 하단 중심점이 실제 발 위치가 아닙니다. 구역과 라인은 반드시 **사람 발이 보이는 바닥 영역**에 그려야 하며, 전신(머리~발)이 프레임 안에 들어오는 거리(3m 이상)에 카메라를 설치하는 것이 좋습니다.

@@ -49,17 +49,19 @@ def load_zones(raw_zones: Optional[Sequence[Dict[str, Any]]]) -> List[ZoneConfig
 
 
 class ZoneMonitor:
-    """Tracks per-track polygon zone entry, dwell duration, and exit with frame debouncing."""
+    """Tracks per-track polygon zone entry (frame debounce), dwell, and time-based exit grace."""
 
     def __init__(
         self,
         zones: Sequence[ZoneConfig],
         default_classes: Optional[Iterable[str]] = None,
         min_frames: int = 3,
+        exit_grace_sec: float = 2.0,
     ) -> None:
         self.zones: List[ZoneConfig] = list(zones)
         self.default_classes = set(default_classes) if default_classes else None
         self.min_frames = max(1, int(min_frames))
+        self.exit_grace_sec = max(0.0, float(exit_grace_sec))
 
     def _allowed_for_zone(self, zone: ZoneConfig, class_name: str) -> bool:
         if zone.classes is not None:
@@ -103,6 +105,7 @@ class ZoneMonitor:
                         "count": 0,
                         "first_in_ts": None,
                         "entered_at": None,
+                        "outside_since": None,
                         "dwell_fired": False,
                     }
                     zstates[z.id] = st
@@ -118,6 +121,7 @@ class ZoneMonitor:
                             st["state"] = "inside"
                             st["count"] = 0
                             st["entered_at"] = entered_at
+                            st["outside_since"] = None
                             st["dwell_fired"] = False
                             if z.enter_event:
                                 events.append(ZoneEvent(kind="enter", zone=z, track=tr, dwell_sec=0.0))
@@ -137,7 +141,7 @@ class ZoneMonitor:
                 else:  # state == "inside"
                     entered_at = float(st["entered_at"] if st["entered_at"] is not None else t)
                     if inside:
-                        st["count"] = 0
+                        st["outside_since"] = None
                         if z.dwell_sec > 0.0 and not st["dwell_fired"] and (t - entered_at) >= z.dwell_sec:
                             st["dwell_fired"] = True
                             events.append(
@@ -149,18 +153,33 @@ class ZoneMonitor:
                                 )
                             )
                     else:
-                        st["count"] += 1
-                        if st["count"] >= self.min_frames:
-                            dwell = round(max(0.0, t - entered_at), 1)
+                        if st["outside_since"] is None:
+                            st["outside_since"] = t
+                        outside_since = float(st["outside_since"])
+                        if (t - outside_since) >= self.exit_grace_sec:
+                            dwell = round(max(0.0, outside_since - entered_at), 1)
                             st["state"] = "outside"
                             st["count"] = 0
                             st["first_in_ts"] = None
                             st["entered_at"] = None
+                            st["outside_since"] = None
                             st["dwell_fired"] = False
                             if z.exit_event:
                                 events.append(ZoneEvent(kind="exit", zone=z, track=tr, dwell_sec=dwell))
+                        else:
+                            # Still within exit grace period: remain inside and keep dwell timer running
+                            if z.dwell_sec > 0.0 and not st["dwell_fired"] and (t - entered_at) >= z.dwell_sec:
+                                st["dwell_fired"] = True
+                                events.append(
+                                    ZoneEvent(
+                                        kind="dwell",
+                                        zone=z,
+                                        track=tr,
+                                        dwell_sec=round(max(0.0, t - entered_at), 1),
+                                    )
+                                )
 
-        # Handle removed tracks: exit any zone where state == "inside"
+        # Handle removed tracks: exit any zone where state == "inside" (dwell based on last_seen / outside_since)
         for tr in removed:
             zstates = tr.meta.get("zones")
             if not isinstance(zstates, dict):
@@ -168,12 +187,14 @@ class ZoneMonitor:
             for z in self.zones:
                 st = zstates.get(z.id)
                 if st is not None and st.get("state") == "inside":
-                    entered_at = float(st["entered_at"] if st.get("entered_at") is not None else t)
-                    dwell = round(max(0.0, t - entered_at), 1)
+                    entered_at = float(st["entered_at"] if st.get("entered_at") is not None else tr.last_seen)
+                    ref_exit = float(st["outside_since"]) if st.get("outside_since") is not None else float(tr.last_seen)
+                    dwell = round(max(0.0, ref_exit - entered_at), 1)
                     st["state"] = "outside"
                     st["count"] = 0
                     st["first_in_ts"] = None
                     st["entered_at"] = None
+                    st["outside_since"] = None
                     st["dwell_fired"] = False
                     if z.exit_event:
                         events.append(ZoneEvent(kind="exit", zone=z, track=tr, dwell_sec=dwell))

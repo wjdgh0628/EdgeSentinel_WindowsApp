@@ -19,12 +19,11 @@ def draw_overlay(frame: np.ndarray, overlay: Dict[str, Any]) -> np.ndarray:
     for z in overlay.get("zones") or []:
         poly_norm = z["polygon"] if isinstance(z, dict) else z.polygon
         z_id = z.get("id", "") if isinstance(z, dict) else z.id
-        z_name = z.get("name", z_id) if isinstance(z, dict) else z.name
         pts = to_pixels(poly_norm, w, h)
         if len(pts) >= 3:
             arr = np.array(pts, dtype=np.int32).reshape((-1, 1, 2))
             cv2.polylines(canvas, [arr], isClosed=True, color=(0, 220, 255), thickness=2)
-            label = f"{z_id}" if z_name == z_id else f"{z_id}"
+            label = str(z_id)  # OpenCV Hershey font does not support Korean
             lx, ly = pts[0][0] + 4, max(18, pts[0][1] + 18)
             cv2.putText(canvas, label, (lx, ly), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 220, 255), 2, cv2.LINE_AA)
 

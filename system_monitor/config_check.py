@@ -159,6 +159,9 @@ def validate_config(cfg: Any) -> List[str]:
     z_min_frames = an_cfg.get("zone_min_frames", 3)
     if not (isinstance(z_min_frames, int) and not isinstance(z_min_frames, bool) and 1 <= z_min_frames <= 30):
         errors.append(f"analytics.zone_min_frames invalid: {z_min_frames!r} (expected integer 1..30)")
+    z_exit_grace = an_cfg.get("zone_exit_grace_sec", 2.0)
+    if not _is_number(z_exit_grace) or not (0.0 <= z_exit_grace <= 30.0):
+        errors.append(f"analytics.zone_exit_grace_sec invalid: {z_exit_grace!r} (expected 0..30)")
 
     ev_classes = ev_cfg.get("classes")
     allowed_ev_classes = set(ev_classes) if isinstance(ev_classes, list) else None

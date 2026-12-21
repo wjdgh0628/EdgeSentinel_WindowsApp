@@ -62,3 +62,15 @@
      - 25초 이상 체류 동안 동일 `track_id=41` 유지, `person_detected`·`zone_dwell` 추가 중복 0건 (**통과**)
   3. **주석 스냅샷 육안 확인:** `4d5f8074-37c8-4daa-b36e-7db72936fc8e.jpg`에서 노란색 2px `entrance` 다각형, 초록색 3px `#41 person 0.97` 박스, 기타 트랙(`#48`, `#49`, `#50`) 1px 회색 박스 정상 렌더링 확인 (**통과**)
   4. **서비스 상태:** `show_status.py` `ai_engine: ok`, `overall=ok`, `journalctl -u edgesentinel-ai` 추론 `44.5~63.7ms` 정상 동작 확인 (**통과**)
+
+### Day 2 보완 (2026-12-21)
+
+- **변경 요약:**
+  - `analytics/zones.py`, `config/config.yaml`, `system_monitor/config_check.py`: 구역 이탈을 프레임 수 기준에서 **시간 기준 유예(`analytics.zone_exit_grace_sec: 2.0`, 0~30초 검증)**로 변경. 유예 중에는 `inside`를 유지해 `zone_dwell` 타이머를 끊지 않고, 이탈 시 `dwell_sec`은 `outside_since - entered_at`(트랙 만료 삭제 시 `last_seen - entered_at`)으로 계산. **진입 디바운스는 `zone_min_frames: 3`(연속 프레임) 유지**
+  - `ai_engine/overlay.py`: OpenCV Hershey 글꼴은 한글 미지원이므로 조건문 없이 `label = str(z_id)`로 단순화하고 주석 추가
+  - `ai_engine/main.py`: `ZoneMonitor`에 `exit_grace_sec` 전달, `events.mode: "filter"`일 때 스냅샷 overlay에 구역을 그리지 않도록 `ov["zones"] = []` 처리
+  - `tests/test_week7.py`: 기존 `test_20`(3프레임 이탈 → 2.0초 시간 유예 및 `outside_since` 기준 `dwell_sec`), `test_21`(트랙 삭제 시 `last_seen` 기준 `dwell_sec`) 갱신 + 신규 테스트 5건(`test_28`~`test_32`: 경계 ±12px 흔들림 30초, 2.5초 실제 이탈 후 재진입, 1.5초 유예 내 복귀, 7fps vs 15fps 동일 결과, 삭제 시 `last_seen` 기준 및 `config_check`) 추가
+- **전체 테스트:** **187/187 통과 (`5.297s`)**
+- **Orange Pi 실기기 확인 (`2026-12-21 16:30:39 ~ 16:31:44 KST`):**
+  - `16:30:48.425` `person_detected` (`track_id=24`) → `16:30:48.847` `zone_enter` (`zone_id="entrance"`, `track_id=24`, **1건**, 경계 재진입 깜빡임 0건)
+  - 스냅샷(`7ec514af-...`, `b639ab1a-...`) 발 위치 확인: 책상 근접 상반신 화각에서는 사람 발이 화면 밖으로 잘려 박스 하단(`y2=710/720`)이 프레임 아래 끝에 붙으며 `entrance`(`y=0.78`) 밖으로 판정됨 → Day 3 라인 통과 시험에서는 전신/발이 보이는 바닥 영역이 화면에 들어오도록 카메라 각도·거리 확보가 필요함을 확인

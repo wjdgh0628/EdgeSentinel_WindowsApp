@@ -261,6 +261,7 @@ def main() -> int:
                 zones_cfg,
                 default_classes=ev_cfg.get("classes"),
                 min_frames=int(an_cfg.get("zone_min_frames", 3)),
+                exit_grace_sec=float(an_cfg.get("zone_exit_grace_sec", 2.0)),
             )
     elif zones_cfg:
         logger.warning("events.mode='filter' ignores %d configured analytics.zones", len(zones_cfg))
@@ -409,7 +410,7 @@ def main() -> int:
 
             for event in new_events:
                 ov = {
-                    "zones": zones_cfg,
+                    "zones": zones_cfg if event_mode == "track" else [],
                     "tracks": confirmed_tracks,
                     "target": {
                         "bbox": event.bbox,
