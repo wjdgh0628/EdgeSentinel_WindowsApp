@@ -1,11 +1,28 @@
-"""Timestamp normalization and formatting helpers (KST ISO 8601)."""
+"""Timestamp normalization and formatting helpers (KST ISO 8601, no MQTT dependency)."""
 
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from iot_gateway.status import utc_sqlite_to_kst_iso
-
 KST = timezone(timedelta(hours=9))
+
+
+def utc_sqlite_to_kst_iso(ts: Optional[str]) -> Optional[str]:
+    """Convert SQLite CURRENT_TIMESTAMP ('YYYY-MM-DD HH:MM:SS' UTC) to KST ISO 8601."""
+    if not ts:
+        return None
+    s = str(ts).strip()
+    try:
+        dt = datetime.strptime(s, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        return dt.astimezone(KST).isoformat(timespec="seconds")
+    except ValueError:
+        pass
+    try:
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(KST).isoformat(timespec="seconds")
+    except ValueError:
+        return s
 
 
 def now_kst_iso(now_dt: Optional[datetime] = None) -> str:

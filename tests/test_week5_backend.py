@@ -290,5 +290,40 @@ class TestWeek5Day2Backend(unittest.TestCase):
         self.assertEqual(r_hl.json()["db"], "unavailable")
 
 
+    def test_10_backend_import_does_not_load_paho(self):
+        import subprocess
+        import sys
+
+        root_dir = str(Path(__file__).resolve().parents[1])
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import backend.app, sys; assert not any(m == 'paho' or m.startswith('paho.') for m in sys.modules)",
+            ],
+            cwd=root_dir,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, f"paho was loaded by backend.app: {proc.stderr}")
+
+    def test_11_unencoded_cursor_plus_sign_accepted(self):
+        _insert_event(self.db_path, "e1", "2026-12-21T10:00:01.000+09:00")
+        _insert_event(self.db_path, "e2", "2026-12-21T10:00:02.000+09:00")
+
+        r1 = self.client.get("/api/events?limit=1")
+        self.assertEqual(r1.status_code, 200)
+        d1 = r1.json()
+        self.assertEqual([x["event_id"] for x in d1["items"]], ["e2"])
+        raw_cursor = d1["next_before"]
+        self.assertIn("+09:00", raw_cursor)
+
+        # Pass raw cursor directly in URL without percent-encoding '+'
+        r2 = self.client.get(f"/api/events?limit=1&before={raw_cursor}")
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual([x["event_id"] for x in r2.json()["items"]], ["e1"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -38,3 +38,10 @@
   2. `/api/status` → `200`, `overall: "ok"`, `served_from: "system_status"` 확인 (**통과**)
   3. `/api/events?limit=3` → 최근 3건 + `next_before` 반환, 스냅샷 이벤트(`f19f4496-b9b6-45c6-b896-071368fc9b00`) 상세 `snapshot_available: true` 및 `/snapshot` → `HTTP 200 image/jpeg 188533B` (`file`: `JPEG image data, 1280x720`) 확인 (**통과**)
   4. 백엔드 실행 중 신규 이벤트(`sensor_alert` 및 카메라 `person_detected`) 즉시 조회 반영, `journalctl -u edgesentinel-ai` `database is locked` 오류 **0건** 확인 후 백엔드 정상 종료 (**통과**)
+
+### Day 2 보완 (2026-12-21)
+
+- `backend/timeutil.py`: `iot_gateway` import를 제거하고 `utc_sqlite_to_kst_iso()`를 직접 구현해 백엔드 import 시 `paho-mqtt`가 로드되지 않도록 분리.
+- `backend/queries.py`: `parse_before_cursor()`에서 URL 미인코딩으로 공백이 된 `+`를 복원(`cap_ts.replace(" ", "+")`).
+- 단위 테스트: **93/93 통과** (`tests/test_week5_backend.py`에 `subprocess` paho 미로드 검증 및 미인코딩 커서 `+` 검증 2건 추가).
+- 실기기 확인: `curl -s '127.0.0.1:8000/api/events?limit=1'`의 `next_before` 원문을 인코딩 없이 붙여 다음 페이지 200 응답 확인.

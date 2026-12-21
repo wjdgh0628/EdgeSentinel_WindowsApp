@@ -23,7 +23,7 @@ def parse_before_cursor(before: str) -> Tuple[str, str]:
     parts = before.split("|")
     if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
         raise InvalidCursorError("Cursor must be '<captured_at>|<event_id>'")
-    cap_ts, ev_id = parts[0].strip(), parts[1].strip()
+    cap_ts, ev_id = parts[0].strip().replace(" ", "+"), parts[1].strip()
     if parse_iso_dt(cap_ts) is None:
         raise InvalidCursorError("Cursor timestamp must be ISO 8601")
     return cap_ts, ev_id
