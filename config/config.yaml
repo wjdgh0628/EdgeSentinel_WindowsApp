@@ -82,8 +82,8 @@ sensors:
     temperature: {unit: "C", min: -40, max: 125}
     humidity: {unit: "%", min: 0, max: 100}
   rules:
-    - {type: "temperature", op: ">", value: 40, cooldown_sec: 60}
-    - {type: "humidity", op: ">", value: 85, cooldown_sec: 60}
+    - {type: "temperature", op: ">", value: 40, hysteresis: 1.0, cooldown_sec: 60, repeat_sec: 0}
+    - {type: "humidity", op: ">", value: 85, hysteresis: 3.0, cooldown_sec: 60, repeat_sec: 0}
 
 backend:
   host: "127.0.0.1"

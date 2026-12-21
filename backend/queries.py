@@ -22,11 +22,17 @@ class InvalidParameterError(ValueError):
     """Raised when a path/query parameter fails validation."""
 
 
-EVENT_COLUMNS = (
+EVENT_COLUMNS_BASE = (
     "event_id, event_type, class_name, confidence, bbox_json, camera_id, "
     "captured_at, inference_ms, snapshot_path, status, source, "
     "created_at, mqtt_published_at, uplink_forwarded_at"
 )
+EVENT_COLUMNS = EVENT_COLUMNS_BASE + ", details_json"
+
+
+def _event_columns_for(conn: sqlite3.Connection) -> str:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(events)").fetchall()}
+    return EVENT_COLUMNS if "details_json" in cols else EVENT_COLUMNS_BASE
 
 
 def validate_sensor_id(sensor_id: str) -> str:
@@ -53,6 +59,14 @@ def _row_to_event(row: sqlite3.Row) -> Dict[str, Any]:
         bbox = []
     pub_raw = row["mqtt_published_at"]
     up_raw = row["uplink_forwarded_at"]
+    details = None
+    if "details_json" in row.keys() and row["details_json"]:
+        try:
+            parsed_det = json.loads(row["details_json"])
+            if isinstance(parsed_det, dict):
+                details = parsed_det
+        except (ValueError, TypeError):
+            details = None
     return {
         "event_id": row["event_id"],
         "event_type": row["event_type"],
@@ -65,6 +79,7 @@ def _row_to_event(row: sqlite3.Row) -> Dict[str, Any]:
         "snapshot_path": row["snapshot_path"],
         "status": row["status"],
         "source": row["source"],
+        "details": details,
         "created_at": utc_sqlite_to_kst_iso(row["created_at"]),
         "mqtt_published_at": utc_sqlite_to_kst_iso(pub_raw),
         "uplink_forwarded_at": utc_sqlite_to_kst_iso(up_raw),
@@ -107,8 +122,9 @@ def list_events(
         params.extend([cap_ts, cap_ts, ev_id])
 
     where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    cols = _event_columns_for(conn)
     sql = (
-        f"SELECT {EVENT_COLUMNS} FROM events{where_sql} "
+        f"SELECT {cols} FROM events{where_sql} "
         "ORDER BY captured_at DESC, event_id DESC LIMIT ?"
     )
     params.append(int(limit))
@@ -124,8 +140,9 @@ def list_events(
 
 
 def get_event(conn: sqlite3.Connection, event_id: str) -> Optional[Dict[str, Any]]:
+    cols = _event_columns_for(conn)
     row = conn.execute(
-        f"SELECT {EVENT_COLUMNS} FROM events WHERE event_id = ?",
+        f"SELECT {cols} FROM events WHERE event_id = ?",
         (event_id,),
     ).fetchone()
     return _row_to_event(row) if row is not None else None
@@ -297,7 +314,12 @@ def daily_stats(
     ).fetchall()
     sensor_alerts = conn.execute(
         "SELECT COUNT(*) FROM events "
-        "WHERE source = 'sensor' AND captured_at >= ? AND captured_at < ?",
+        "WHERE source = 'sensor' AND event_type = 'sensor_alert' AND captured_at >= ? AND captured_at < ?",
+        (from_ts, to_ts),
+    ).fetchone()[0]
+    sensor_alerts_cleared = conn.execute(
+        "SELECT COUNT(*) FROM events "
+        "WHERE source = 'sensor' AND event_type = 'sensor_alert_cleared' AND captured_at >= ? AND captured_at < ?",
         (from_ts, to_ts),
     ).fetchone()[0]
     unpublished_count = conn.execute(
@@ -317,10 +339,35 @@ def daily_stats(
         "events_by_class": {r["class_name"]: int(r["cnt"]) for r in by_class_rows},
         "events_by_type": {r["event_type"]: int(r["cnt"]) for r in by_type_rows},
         "sensor_alerts": int(sensor_alerts),
+        "sensor_alerts_cleared": int(sensor_alerts_cleared),
         "unpublished_count": int(unpublished_count),
         "uplink_backlog": int(uplink_backlog),
         "readings_count": int(readings_count),
     }
+
+
+
+
+def get_sensor_alert_states(conn: sqlite3.Connection) -> Dict[str, Dict[str, Any]]:
+    """Read sensor_alert_state read-only; returns {} if table does not exist (legacy DB)."""
+    try:
+        rows = conn.execute(
+            "SELECT sensor_id, rule_key, state, since "
+            "FROM sensor_alert_state "
+            "ORDER BY CASE WHEN state = 'alert' THEN 0 ELSE 1 END, since DESC"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for r in rows:
+        sid = r["sensor_id"]
+        if sid not in out:
+            out[sid] = {
+                "state": r["state"],
+                "since": r["since"],
+                "rule_key": r["rule_key"],
+            }
+    return out
 
 
 def resolve_snapshot(

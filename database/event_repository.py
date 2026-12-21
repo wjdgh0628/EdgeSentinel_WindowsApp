@@ -47,9 +47,20 @@ class EventRepository:
     def _connect(self):
         return connect(self.db_path, timeout=self.busy_timeout_sec)
 
+    @staticmethod
+    def _parse_details(raw: Any) -> Optional[Dict[str, Any]]:
+        if not raw:
+            return None
+        try:
+            val = json.loads(raw)
+            return val if isinstance(val, dict) else None
+        except (ValueError, TypeError):
+            return None
+
     def save(self, event: Event) -> bool:
-        cols = FIELDS + ("bbox_json",)
-        values = [getattr(event, f) for f in FIELDS] + [json.dumps(event.bbox)]
+        cols = FIELDS + ("bbox_json", "details_json")
+        details_str = json.dumps(event.details, ensure_ascii=False) if event.details is not None else None
+        values = [getattr(event, f) for f in FIELDS] + [json.dumps(event.bbox), details_str]
         sql = f"INSERT INTO events ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})"
         try:
             with self._connect() as conn:
@@ -68,7 +79,87 @@ class EventRepository:
         except sqlite3.Error as exc:
             logger.error("DB query failed: %s", exc)
             return []
-        return [Event(bbox=json.loads(r["bbox_json"]), **{f: r[f] for f in FIELDS}) for r in rows]
+        out: List[Event] = []
+        for r in rows:
+            keys = r.keys()
+            raw_det = r["details_json"] if "details_json" in keys else None
+            out.append(
+                Event(
+                    bbox=json.loads(r["bbox_json"]),
+                    details=self._parse_details(raw_det),
+                    **{f: r[f] for f in FIELDS},
+                )
+            )
+        return out
+
+    def load_alert_states(self) -> List[Dict[str, Any]]:
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT sensor_id, rule_key, state, since, alert_event_id, suppressed, "
+                    "last_value, last_measured_at, last_reminder_at, updated_at "
+                    "FROM sensor_alert_state"
+                ).fetchall()
+            return [dict(r) for r in rows]
+        except sqlite3.Error as exc:
+            logger.error("DB load_alert_states failed: %s", exc)
+            return []
+
+    def save_sensor_transition(self, event: Optional[Event], state: Dict[str, Any]) -> bool:
+        """Atomically insert optional Event and UPSERT sensor_alert_state in one transaction."""
+        try:
+            with self._connect() as conn:
+                if event is not None:
+                    cols = FIELDS + ("bbox_json", "details_json")
+                    details_str = (
+                        json.dumps(event.details, ensure_ascii=False)
+                        if event.details is not None
+                        else None
+                    )
+                    values = [getattr(event, f) for f in FIELDS] + [json.dumps(event.bbox), details_str]
+                    sql = f"INSERT INTO events ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})"
+                    conn.execute(sql, values)
+                conn.execute(
+                    """
+                    INSERT INTO sensor_alert_state (
+                        sensor_id, rule_key, state, since, alert_event_id, suppressed,
+                        last_value, last_measured_at, last_reminder_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(sensor_id, rule_key) DO UPDATE SET
+                        state = excluded.state,
+                        since = excluded.since,
+                        alert_event_id = excluded.alert_event_id,
+                        suppressed = excluded.suppressed,
+                        last_value = excluded.last_value,
+                        last_measured_at = excluded.last_measured_at,
+                        last_reminder_at = excluded.last_reminder_at,
+                        updated_at = CURRENT_TIMESTAMP
+                    """,
+                    (
+                        state["sensor_id"],
+                        state["rule_key"],
+                        state["state"],
+                        state["since"],
+                        state.get("alert_event_id"),
+                        int(bool(state.get("suppressed", 0))),
+                        state.get("last_value"),
+                        state.get("last_measured_at"),
+                        state.get("last_reminder_at"),
+                    ),
+                )
+        except sqlite3.Error as exc:
+            if event is not None:
+                self.failed_count += 1
+            logger.error(
+                "DB save_sensor_transition failed for %s/%s: %s",
+                state.get("sensor_id"),
+                state.get("rule_key"),
+                exc,
+            )
+            return False
+        if event is not None:
+            self.saved_count += 1
+        return True
 
     def get(self, event_id: str) -> Optional[Event]:
         found = self._select("WHERE event_id = ?", (event_id,))

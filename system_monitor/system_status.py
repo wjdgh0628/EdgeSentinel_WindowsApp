@@ -207,6 +207,8 @@ def build_system_status(
     else:
         items = sensors_src.get("sensors") if isinstance(sensors_src.get("sensors"), dict) else {}
         stats = sensors_src.get("stats") if isinstance(sensors_src.get("stats"), dict) else {}
+        raw_alerts = sensors_src.get("active_alerts")
+        active_alerts = raw_alerts if isinstance(raw_alerts, list) else []
         stale_ids = sorted(
             sid for sid, info in items.items()
             if isinstance(info, dict) and bool(info.get("stale"))
@@ -226,10 +228,19 @@ def build_system_status(
         if isinstance(stats.get("queue_dropped"), int) and stats["queue_dropped"] > 0:
             warnings.append("sensor_queue_dropped")
 
+        alert_sids = sorted({
+            str(a["sensor_id"])
+            for a in active_alerts
+            if isinstance(a, dict) and a.get("sensor_id")
+        })
+        for sid in alert_sids:
+            warnings.append(f"sensor_alert_active:{sid}")
+
         sensors_comp = {
             "status": s_status,
             "count": len(items),
             "stale": stale_ids,
+            "active_alerts": len(active_alerts),
             "items": items,
             "stats": stats,
         }

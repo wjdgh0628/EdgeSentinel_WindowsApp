@@ -28,6 +28,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--base", type=float, default=24.0)
     p.add_argument("--spike-at", type=int, default=0)
     p.add_argument("--spike-value", type=float, default=45.0)
+    p.add_argument("--spike-count", type=int, default=0)
     p.add_argument("--bad-every", type=int, default=0)
     p.add_argument("--skew-sec", type=float, default=0.0)
     return p.parse_args()
@@ -87,7 +88,8 @@ def main() -> int:
                 _wait_pub(info)
                 sent_bad += 1
             else:
-                val = args.spike_value if (args.spike_at > 0 and i >= args.spike_at) else args.base
+                in_spike = args.spike_at > 0 and i >= args.spike_at and (args.spike_count <= 0 or i < args.spike_at + args.spike_count)
+                val = args.spike_value if in_spike else args.base
                 payload = {
                     "schema_version": 1,
                     "sensor_id": args.sensor_id,

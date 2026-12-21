@@ -274,3 +274,70 @@
 - **`warnings` 전용 항목 (`overall` 불변):** `uplink_disconnected`, `uplink_backlog_high`(업링크 활성 시 ≥100), `sensors_stale`, `sensor_inbox_backlog`, `sensor_db_failed`, `sensor_queue_dropped`, `spool_pending`, `source_stale:<name>`, `service_inactive:<unit>` (`edgesentinel-backend`는 선택 서비스로 경고 제외).
 - **센서 상태:** `health.components.sensors` 대신 `sensors.json` 원본에서 직접 계산(`ok` / `stale` / `none` / `unknown`).
 - **브로커 장애 시 확인:** 로컬 MQTT 브로커가 죽어 있어도 `/dev/shm/edgesentinel/system_status.json`과 `python3 scripts/show_status.py`로 최신 통합 상태를 확인할 수 있습니다.
+
+### 상태 기반 센서 알림 (`sensor_alert`, `sensor_alert_cleared`) 및 `details` (6주차 Day 1)
+
+이벤트 JSON에 선택 필드 `details`가 추가되었습니다(`schema_version: 1` 유지, 카메라 이벤트는 `null`).
+
+- **규칙 설정 키 (`config.yaml` `sensors.rules`):**
+  - `op`: `>`, `>=`, `<`, `<=`만 지원 (`==`는 부동소수점 비교 무의미로 로드 시 경고 후 무시)
+  - `hysteresis`: 해제 여유폭 (`>`/`>=`는 `value <= 임계 - hysteresis`, `<`/`<=`는 `value >= 임계 + hysteresis`에서 해제)
+  - `cooldown_sec`: 해제 후 재진입 최소 간격(측정 시각 `measured_at` 기준). 쿨다운 내 재초과 시 `state="alert"`, `suppressed=1`로 기록하고 이벤트 미발행
+  - `repeat_sec`: `alert` 유지 중 리마인더 발행 간격(기본 `0`=끔, 양수면 `details.reminder=true`로 재발행)
+
+| 현재 상태 | 이번 측정 | 결과 |
+| --- | --- | --- |
+| `normal` | 조건 충족 (쿨다운 경과) | `sensor_alert` 1건 + `state="alert"` |
+| `normal` | 조건 충족 (쿨다운 내) | 이벤트 없음 + `state="alert"`, `suppressed=1` |
+| `alert` | 조건 계속 충족 | 이벤트 없음 (`repeat_sec > 0`이고 경과 시 `reminder: true` 1건) |
+| `alert` | 해제 조건 충족 | `suppressed=0`이면 `sensor_alert_cleared` 1건 + `state="normal"` (`suppressed=1`이면 이벤트 없이 `normal`) |
+| `alert` | 히스테리시스 구간 | 변화 없음 |
+
+- **`sensor_alert` 예시:**
+```json
+{
+  "schema_version": 1,
+  "device_id": "orangepi-01",
+  "event_id": "de7d5bed-15e0-4f40-8d8d-db2827d7ef84",
+  "event_type": "sensor_alert",
+  "class_name": "temperature",
+  "confidence": 1.0,
+  "bbox": [],
+  "camera_id": "env-w6d1b",
+  "captured_at": "2026-12-21T14:08:14.010+09:00",
+  "inference_ms": null,
+  "snapshot_path": null,
+  "status": "new",
+  "source": "sensor",
+  "details": {
+    "state": "alert",
+    "value": 43.0,
+    "unit": "C",
+    "rule": {"op": ">", "value": 40.0, "hysteresis": 1.0},
+    "measured_at": "2026-12-21T14:08:14.006+09:00",
+    "reminder": false
+  }
+}
+```
+
+- **`sensor_alert_cleared` 예시:**
+```json
+{
+  "event_type": "sensor_alert_cleared",
+  "details": {
+    "state": "normal",
+    "value": 24.0,
+    "unit": "C",
+    "rule": {"op": ">", "value": 40.0, "hysteresis": 1.0},
+    "measured_at": "2026-12-21T14:08:36.636+09:00",
+    "reminder": false,
+    "alert_event_id": "de7d5bed-15e0-4f40-8d8d-db2827d7ef84",
+    "alert_since": "2026-12-21T14:08:14.006+09:00",
+    "duration_sec": 22.63
+  }
+}
+```
+
+- **`sensors.json`의 `active_alerts` 및 `system/status` 경고:**
+  - `sensors.json`에 `active_alerts: [{"sensor_id", "type", "rule_key", "since", "value", "suppressed"}]`와 `stats.alerts_cleared`가 추가됩니다.
+  - `active_alerts`가 있으면 `edgesentinel/system/status`의 `warnings`에 `sensor_alert_active:<sensor_id>`가 추가됩니다(`overall`은 변경하지 않음).

@@ -502,17 +502,27 @@ class TestWeek4Sensors(unittest.TestCase):
         self.assertIsNone(ev.snapshot_path)
         self.assertEqual(ev.captured_at, "2026-12-21T10:00:00.500+09:00")
 
-        # Within cooldown (t+30s): drop below and spike again -> no new alert
-        now_mono = 130.0
-        now_dt = now_dt + timedelta(seconds=30)
-        self.assertEqual(len(send(25.0)["alerts"]), 0)
-        self.assertEqual(len(send(46.0)["alerts"]), 0)
+        # Drop below threshold -> 1 clear event, then spike within cooldown (t+30s) -> suppressed (0 alert)
+        now_mono = 110.0
+        now_dt = now_dt + timedelta(seconds=10)
+        r_clr = send(25.0)
+        self.assertEqual(len(r_clr["alerts"]), 1)
+        self.assertEqual(r_clr["alerts"][0].event_type, "sensor_alert_cleared")
 
-        # After cooldown (t+60s): spike again -> 2nd alert
-        now_mono = 160.0
-        now_dt = now_dt + timedelta(seconds=30)
+        now_mono = 130.0
+        now_dt = now_dt + timedelta(seconds=20)
+        self.assertEqual(len(send(46.0)["alerts"]), 0)
+        # Clear suppressed alert -> 0 event
+        now_mono = 140.0
+        now_dt = now_dt + timedelta(seconds=10)
+        self.assertEqual(len(send(25.0)["alerts"]), 0)
+
+        # After cooldown (60s after clear at t+40 -> t+100): spike again -> 2nd alert
+        now_mono = 200.0
+        now_dt = now_dt + timedelta(seconds=60)
         r3 = send(47.0)
         self.assertEqual(len(r3["alerts"]), 1)
+        self.assertEqual(r3["alerts"][0].event_type, "sensor_alert")
         self.assertEqual(ing.alerts_created, 2)
 
     def test_sensor_event_uplink_only_not_local_unpublished(self):

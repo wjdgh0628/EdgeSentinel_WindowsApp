@@ -33,12 +33,12 @@
 | GET | `/api/status` | 통합 시스템 상태 JSON (`system_status.json` 우선, stale 시 원본 합산) | MQTT 브로커 장애 시에도 동작 |
 | GET | `/api/events` | 이벤트 목록 (커서 페이지네이션 + 필터 + 기간) | `limit`(1~200, 기본 50), `event_type`, `class_name`, `source`(`camera`/`sensor`), `before`, `from`/`to`(지정 시 최대 31일) |
 | GET | `/api/events/types` | 기간 내 유형·클래스·출처별 이벤트 건수 집계 | `from`/`to` (기본 최근 24시간, 최대 31일) |
-| GET | `/api/events/{event_id}` | 단건 이벤트 상세 (`snapshot_available`, `published`, `uplinked` 포함) | 없으면 `404` |
+| GET | `/api/events/{event_id}` | 단건 이벤트 상세 (`details`, `snapshot_available`, `published`, `uplinked` 포함) | 없으면 `404` |
 | GET | `/api/events/{event_id}/snapshot` | 이벤트 스냅샷 JPEG (`image/jpeg`) | 경로 탈출 차단; 없거나 삭제됨 `404` |
-| GET | `/api/sensors` | 센서별 최신 측정값(`MAX(measured_at)`) + `sensors.json` `stale`/`last_seen` | `sensors.json` 미존재/오래됨 시 `stale: null` |
+| GET | `/api/sensors` | 센서별 최신 측정값(`MAX(measured_at)`) + `sensors.json` `stale`/`last_seen` + `alert_state` | `sensors.json` 미존재 시 `stale: null`, 옛 DB면 `alert_state: null` |
 | GET | `/api/sensors/{sensor_id}/readings` | 센서 측정값 시계열 (시간 오름차순) | `from`/`to`(기본 1시간, 최대 7일), `limit`(1~5000, 기본 1000), `truncated` 반환 |
 | GET | `/api/sensors/{sensor_id}/summary` | 차트용 구간 집계(`min`/`max`/`avg`/`count`) | `bucket`(`1m`/`5m`/`1h`), `from`/`to`(기본 1시간, 최대 7일), 버킷 1,500개·행 50,000건 초과 시 `400` |
-| GET | `/api/stats` | 특정 날짜(KST) 일일 요약 통계 | `date=YYYY-MM-DD` (기본 오늘) |
+| GET | `/api/stats` | 특정 날짜(KST) 일일 요약 통계 (`sensor_alerts`, `sensor_alerts_cleared` 분리) | `date=YYYY-MM-DD` (기본 오늘) |
 
 ## 4. 예시 요청 및 응답 (`curl`)
 

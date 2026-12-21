@@ -21,6 +21,7 @@ from backend.queries import (
     get_event,
     list_events,
     list_sensor_readings,
+    get_sensor_alert_states,
     list_sensors_latest,
     resolve_snapshot,
     sensor_summary,
@@ -243,6 +244,7 @@ def create_app(
     def api_list_sensors() -> Dict[str, Any]:
         with connect_ro(settings.db_path, timeout=settings.busy_timeout_sec) as conn:
             latest = list_sensors_latest(conn)
+            alert_states = get_sensor_alert_states(conn)
 
         now_dt = clock()
         if now_dt.tzinfo is None:
@@ -268,6 +270,7 @@ def create_app(
             else:
                 row["stale"] = None
                 row["last_seen"] = None
+            row["alert_state"] = alert_states.get(sid)
             items.append(row)
         return {"items": items}
 

@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 
 @dataclass
@@ -15,6 +15,7 @@ class Event:
     snapshot_path: Optional[str] = None
     status: str = "new"
     source: str = "camera"
+    details: Optional[Dict[str, Any]] = None
 
     def to_payload(self, device_id: str) -> dict:
         return {"schema_version": 1, "device_id": device_id, **self.__dict__}

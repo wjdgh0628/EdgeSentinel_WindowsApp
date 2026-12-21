@@ -67,6 +67,8 @@ def migrate(conn: sqlite3.Connection) -> None:
         _safe_add_column(conn, "ALTER TABLE events ADD COLUMN uplink_forwarded_at TEXT")
     if "source" not in cols:
         _safe_add_column(conn, "ALTER TABLE events ADD COLUMN source TEXT NOT NULL DEFAULT 'camera'")
+    if "details_json" not in cols:
+        _safe_add_column(conn, "ALTER TABLE events ADD COLUMN details_json TEXT")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_events_uplink ON events(uplink_forwarded_at, captured_at)"
     )
@@ -92,6 +94,23 @@ def migrate(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_sensor_measured "
         "ON sensor_readings(measured_at)"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sensor_alert_state (
+            sensor_id        TEXT NOT NULL,
+            rule_key         TEXT NOT NULL,
+            state            TEXT NOT NULL,
+            since            TEXT NOT NULL,
+            alert_event_id   TEXT,
+            suppressed       INTEGER NOT NULL DEFAULT 0,
+            last_value       REAL,
+            last_measured_at TEXT,
+            last_reminder_at TEXT,
+            updated_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (sensor_id, rule_key)
+        )
+        """
     )
 
 

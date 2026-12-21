@@ -478,6 +478,7 @@
     if (code === "monitor_not_writing") return "모니터가 상태 파일을 갱신하지 않음";
     if (code.startsWith("source_stale:")) return "상태 파일 지연 (" + code.slice(13) + ")";
     if (code.startsWith("service_inactive:")) return "서비스 비활성 (" + code.slice(17) + ")";
+    if (code.startsWith("sensor_alert_active:")) return "센서 임계 알림 중 (" + code.slice(20) + ")";
     return code;
   }
 
@@ -731,6 +732,21 @@
         ["로컬 발행", ev.mqtt_published_at || "미발행"],
         ["상위 업링크", ev.uplink_forwarded_at || "미전달"],
       ];
+      if (ev.details && typeof ev.details === "object") {
+        const d = ev.details;
+        const r = d.rule || {};
+        const h = Number(r.hysteresis || 0);
+        const isGt = r.op === ">" || r.op === ">=";
+        const clrVal = isGt ? (Number(r.value) - h) : (Number(r.value) + h);
+        const clrDir = isGt ? "이하" : "이상";
+        const condStr = (r.op && r.value != null)
+          ? (" / 조건 " + r.op + " " + r.value + " (해제 " + clrVal + " " + clrDir + ")")
+          : "";
+        rows.push(["측정 상세", "값 " + d.value + " " + (d.unit || "") + condStr + (d.reminder ? " [리마인더]" : "")]);
+        if (d.duration_sec != null) {
+          rows.push(["지속 시간", d.duration_sec + " 초 (시작: " + (d.alert_since || "-") + ")"]);
+        }
+      }
       clearChildren(details);
       for (const [k, v] of rows) {
         details.appendChild(el("div", "kv-k", k));
@@ -774,7 +790,21 @@
       const card = el("div", "sensor-card" + (s.sensor_id === state.selectedSensor ? " active" : ""));
       const head = el("div", "card-head");
       head.appendChild(el("strong", "", s.sensor_id));
+      const badges = el("span", "");
+      badges.style.display = "flex";
+      badges.style.gap = "4px";
+      if (s.alert_state && s.alert_state.state === "alert") {
+        badges.appendChild(el("span", "pill st-red", "알림 중"));
+      }
       if (s.stale === true) {
+        badges.appendChild(el("span", "pill st-orange", "응답 없음"));
+      } else if (s.stale === false) {
+        badges.appendChild(el("span", "pill st-green", "정상"));
+      } else {
+        badges.appendChild(el("span", "pill st-gray", "미확인"));
+      }
+      head.appendChild(badges);
+      if (false) {
         head.appendChild(el("span", "pill st-orange", "응답 없음"));
       } else if (s.stale === false) {
         head.appendChild(el("span", "pill st-green", "정상"));
