@@ -126,3 +126,9 @@
 | 7 | 재부팅 | `12:27:56 ~ 12:29:35` | `sudo reboot` 1회 (`uptime -s`: `12:28:31`) | 부팅 1분 내 5종 `active`, `GET /` 200, `overall: ok`(`61bbcaa52b34`), DB 보존(`events=2372`, 이전 마지막 행 확인, `sensor_readings=2127`), `env-reboot` `+2` 수집 재개 | **합격** |
 
 - **발견한 문제 및 조치:** 실기기 7개 시나리오 모두 1회 실행으로 통과(추가 코드 수정 불필요).
+
+### 마무리 보완 (2026-12-21)
+
+- `system_monitor/system_status.py`: `uplink_backlog_high` 경고는 `uplink.enabled == true`일 때만 추가하도록 수정(`disabled` 상태에서도 `backlog` 숫자는 정보용으로 그대로 유지).
+- 단위·통합 테스트: **112/112 통과** (`tests/test_week5.py`에 `disabled + backlog 1404` 무경고 및 `enabled + backlog 150` 경고 검증 추가).
+- 실기기 확인: `edgesentinel-monitor` 재시작 후 `python3 scripts/show_status.py`에서 `uplink_backlog_high` 경고가 사라진 것 확인.

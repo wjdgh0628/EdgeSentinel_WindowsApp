@@ -271,6 +271,6 @@
   - 집합에 없는 예상 외 상태 값이 들어오면 `status`는 `unknown`으로 정규화하되 원래 값을 `raw_status` 필드에 보존합니다.
 - **원본 누락·stale:** 원본 파일이 없거나 `stale`(기본 30초, `sensors`는 `sensors.stale_sec + 30`초)이면 해당 컴포넌트는 `{"status": "unknown", "reason": "source_missing|source_stale"}`로 표시됩니다.
 - **`overall`:** `health.status`를 그대로 따릅니다. `health.json`이 없거나 stale이면 `"unknown"`입니다.
-- **`warnings` 전용 항목 (`overall` 불변):** `uplink_disconnected`, `uplink_backlog_high`(≥100), `sensors_stale`, `sensor_inbox_backlog`, `sensor_db_failed`, `sensor_queue_dropped`, `spool_pending`, `source_stale:<name>`, `service_inactive:<unit>` (`edgesentinel-backend`는 선택 서비스로 경고 제외).
+- **`warnings` 전용 항목 (`overall` 불변):** `uplink_disconnected`, `uplink_backlog_high`(업링크 활성 시 ≥100), `sensors_stale`, `sensor_inbox_backlog`, `sensor_db_failed`, `sensor_queue_dropped`, `spool_pending`, `source_stale:<name>`, `service_inactive:<unit>` (`edgesentinel-backend`는 선택 서비스로 경고 제외).
 - **센서 상태:** `health.components.sensors` 대신 `sensors.json` 원본에서 직접 계산(`ok` / `stale` / `none` / `unknown`).
 - **브로커 장애 시 확인:** 로컬 MQTT 브로커가 죽어 있어도 `/dev/shm/edgesentinel/system_status.json`과 `python3 scripts/show_status.py`로 최신 통합 상태를 확인할 수 있습니다.

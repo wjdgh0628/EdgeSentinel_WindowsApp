@@ -189,7 +189,7 @@ def build_system_status(
             up_status = "disconnected"
             warnings.append("uplink_disconnected")
 
-        if isinstance(backlog, int) and backlog >= 100:
+        if enabled and isinstance(backlog, int) and backlog >= 100:
             warnings.append("uplink_backlog_high")
 
         uplink_comp = {

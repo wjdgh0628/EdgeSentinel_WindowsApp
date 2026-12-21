@@ -46,7 +46,7 @@ EdgeSentinel/
 ├── deploy/                # edgesentinel-{ai,monitor,recovery,gateway,backend}.service
 ├── config/config.yaml     # 단일 설정 파일
 ├── scripts/               # init_db, inspect_events, collect_calib, verify_npu_detector, verify_mqtt, sim_sensor, show_status
-├── tests/                 # 단위·통합 테스트(111개) + 실기기 통합 테스트(2개)
+├── tests/                 # 단위·통합 테스트(112개) + 실기기 통합 테스트(2개)
 ├── docs/                  # api.md, mqtt_topics.md, model_card.md, week2~5_results.md
 └── requirements.txt
 ```
@@ -86,6 +86,8 @@ echo 'EDGESENTINEL_UPLINK_PASSWORD=your-secret' | sudo tee /etc/edgesentinel/upl
 sudo chmod 600 /etc/edgesentinel/uplink.env
 sudo systemctl restart edgesentinel-gateway
 ```
+
+*(참고: 업링크를 처음 켜면 그동안 쌓인 이벤트가 `max_per_sec`(기본 10건/초) 속도로 순차 전송됩니다.)*
 
 
 ### 외부 센서 시뮬레이터 (`scripts/sim_sensor.py`)
@@ -131,7 +133,7 @@ ssh -L 8000:127.0.0.1:8000 orangepi@<ORANGEPI_IP>
 ## 4. 테스트 실행
 
 ```bash
-# 단위·통합 테스트 (Mock 기반 — 111/111 통과)
+# 단위·통합 테스트 (Mock 기반 — 112/112 통과)
 python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py tests/test_week5_backend.py tests/test_week5_integration.py -v
 
 # 실기기 통합 테스트 (서비스 중지 상태에서 실행)

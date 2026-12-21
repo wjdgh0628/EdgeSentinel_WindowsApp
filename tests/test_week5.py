@@ -273,5 +273,26 @@ class TestWeek5Day1SystemStatus(unittest.TestCase):
         self.assertEqual(runner.call_count, 2)
 
 
+    def test_12_uplink_backlog_high_warns_only_when_enabled(self):
+        sources = _make_valid_sources(self.now)
+        sources["uplink"] = {"timestamp": self.now.isoformat(timespec="seconds"), "uplink_enabled": False}
+        sources["gateway_status"]["uplink_backlog"] = 1404
+        res_dis = build_system_status(sources, _make_services_ok(), self.now, "orangepi-01")
+        self.assertEqual(res_dis["components"]["uplink"]["status"], "disabled")
+        self.assertEqual(res_dis["components"]["uplink"]["backlog"], 1404)
+        self.assertNotIn("uplink_backlog_high", res_dis["warnings"])
+
+        sources["uplink"] = {
+            "timestamp": self.now.isoformat(timespec="seconds"),
+            "uplink_enabled": True,
+            "uplink_connected": True,
+            "uplink_backlog": 150,
+            "inflight": 0,
+        }
+        res_en = build_system_status(sources, _make_services_ok(), self.now, "orangepi-01")
+        self.assertEqual(res_en["components"]["uplink"]["status"], "connected")
+        self.assertIn("uplink_backlog_high", res_en["warnings"])
+
+
 if __name__ == "__main__":
     unittest.main()
