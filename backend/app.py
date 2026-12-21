@@ -244,7 +244,7 @@ def create_app(
     def api_list_sensors() -> Dict[str, Any]:
         with connect_ro(settings.db_path, timeout=settings.busy_timeout_sec) as conn:
             latest = list_sensors_latest(conn)
-            alert_states = get_sensor_alert_states(conn)
+            alert_states = get_sensor_alert_states(conn, settings.sensor_rule_keys)
 
         now_dt = clock()
         if now_dt.tzinfo is None:

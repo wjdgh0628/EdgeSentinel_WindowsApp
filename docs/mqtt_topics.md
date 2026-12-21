@@ -289,9 +289,12 @@
 | --- | --- | --- |
 | `normal` | 조건 충족 (쿨다운 경과) | `sensor_alert` 1건 + `state="alert"` |
 | `normal` | 조건 충족 (쿨다운 내) | 이벤트 없음 + `state="alert"`, `suppressed=1` |
-| `alert` | 조건 계속 충족 | 이벤트 없음 (`repeat_sec > 0`이고 경과 시 `reminder: true` 1건) |
+| `alert` (`suppressed=0`) | 조건 계속 충족 | 이벤트 없음 (`repeat_sec > 0`이고 경과 시 `reminder: true` 1건) |
+| `alert` (`suppressed=1`) | 조건이 `cooldown_sec` 이상 지속 | `sensor_alert` 1건(`details.after_suppression: true`, `reminder: false`) + `suppressed=0` (`since` 유지) |
 | `alert` | 해제 조건 충족 | `suppressed=0`이면 `sensor_alert_cleared` 1건 + `state="normal"` (`suppressed=1`이면 이벤트 없이 `normal`) |
 | `alert` | 히스테리시스 구간 | 변화 없음 |
+
+- 규칙 변경 시 옛 규칙의 상태는 무시되며, 새 규칙은 `normal`부터 시작합니다.
 
 - **`sensor_alert` 예시:**
 ```json

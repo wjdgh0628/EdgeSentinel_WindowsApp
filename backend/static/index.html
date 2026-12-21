@@ -804,13 +804,6 @@
         badges.appendChild(el("span", "pill st-gray", "미확인"));
       }
       head.appendChild(badges);
-      if (false) {
-        head.appendChild(el("span", "pill st-orange", "응답 없음"));
-      } else if (s.stale === false) {
-        head.appendChild(el("span", "pill st-green", "정상"));
-      } else {
-        head.appendChild(el("span", "pill st-gray", "미확인"));
-      }
       card.appendChild(head);
       card.appendChild(el("div", "sensor-val", s.value + " " + (s.unit || "")));
       card.appendChild(el("div", "sensor-sub", "종류: " + s.type));

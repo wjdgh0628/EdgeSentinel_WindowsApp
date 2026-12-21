@@ -1,8 +1,10 @@
 """Backend configuration dataclass loaded from config/config.yaml."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, FrozenSet
+
+from database.sensor_rules import extract_rule_keys
 
 import yaml
 
@@ -21,6 +23,7 @@ class BackendSettings:
     shm_dir: Path = Path("/dev/shm/edgesentinel")
     status_stale_sec: float = 30.0
     max_page_size: int = 200
+    sensor_rule_keys: FrozenSet[str] = field(default_factory=frozenset)
 
 
 def load_settings(config_path: Path, root: Path) -> BackendSettings:
@@ -51,4 +54,5 @@ def load_settings(config_path: Path, root: Path) -> BackendSettings:
         shm_dir=Path(be_cfg.get("shm_dir", "/dev/shm/edgesentinel")),
         status_stale_sec=float(be_cfg.get("status_stale_sec", 30.0)),
         max_page_size=int(be_cfg.get("max_page_size", 200)),
+        sensor_rule_keys=extract_rule_keys(sen_cfg.get("rules") or []),
     )

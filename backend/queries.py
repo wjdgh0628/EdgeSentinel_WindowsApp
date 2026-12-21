@@ -348,13 +348,27 @@ def daily_stats(
 
 
 
-def get_sensor_alert_states(conn: sqlite3.Connection) -> Dict[str, Dict[str, Any]]:
-    """Read sensor_alert_state read-only; returns {} if table does not exist (legacy DB)."""
+def get_sensor_alert_states(
+    conn: sqlite3.Connection,
+    rule_keys: Optional[Any] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Read sensor_alert_state read-only; filters to active rule_keys and returns {} on legacy DB."""
+    params: Tuple[Any, ...] = ()
+    where_sql = ""
+    if rule_keys is not None:
+        key_list = sorted(set(rule_keys))
+        if not key_list:
+            return {}
+        placeholders = ",".join("?" for _ in key_list)
+        where_sql = f"WHERE rule_key IN ({placeholders}) "
+        params = tuple(key_list)
     try:
         rows = conn.execute(
             "SELECT sensor_id, rule_key, state, since "
             "FROM sensor_alert_state "
-            "ORDER BY CASE WHEN state = 'alert' THEN 0 ELSE 1 END, since DESC"
+            f"{where_sql}"
+            "ORDER BY CASE WHEN state = 'alert' THEN 0 ELSE 1 END, since DESC",
+            params,
         ).fetchall()
     except sqlite3.OperationalError:
         return {}

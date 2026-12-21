@@ -277,7 +277,7 @@ class TestWeek6Day1StatefulAlerts(unittest.TestCase):
 
         shm_dir = self.root / "shm"
         shm_dir.mkdir(exist_ok=True)
-        settings = BackendSettings(root=self.root, db_path=self.db_path, snapshot_dir=Path("data/events"), shm_dir=shm_dir)
+        settings = BackendSettings(root=self.root, db_path=self.db_path, snapshot_dir=Path("data/events"), shm_dir=shm_dir, sensor_rule_keys=frozenset({"temperature:>:40.0"}))
         checker = MagicMock(spec=ServiceChecker)
         checker.check.return_value = None
         client = TestClient(create_app(settings, service_checker=checker, clock=lambda: self.now_dt))
@@ -326,6 +326,95 @@ class TestWeek6Day1StatefulAlerts(unittest.TestCase):
         r_old = old_client.get("/api/sensors")
         self.assertEqual(r_old.status_code, 200)
         self.assertIsNone(r_old.json()["items"][0]["alert_state"])
+
+
+    def test_14_sustained_suppressed_breach_emits_alert_after_cooldown(self):
+        ing = SensorIngestor(self.repo, self.cfg, clock=lambda: self.now_mono, wall_clock=lambda: self.now_dt)
+        # t=0: 43 -> alert
+        self.assertEqual(len(self._send(ing, 43.0)["alerts"]), 1)
+        # t=10: 30 -> cleared
+        self.now_dt += timedelta(seconds=10)
+        self.assertEqual(self._send(ing, 30.0)["alerts"][0].event_type, "sensor_alert_cleared")
+        # t=20: 45 -> suppressed (10s after clear < 60s)
+        self.now_dt += timedelta(seconds=10)
+        t_suppressed_start = self.now_dt
+        self.assertEqual(self._send(ing, 45.0)["alerts"], [])
+
+        # t=50 (30s after suppressed start < 60s) -> still 0 events
+        self.now_dt += timedelta(seconds=30)
+        self.assertEqual(self._send(ing, 50.0)["alerts"], [])
+
+        # t=80 (60s after suppressed start) -> 1 sensor_alert with after_suppression=True
+        self.now_dt += timedelta(seconds=30)
+        r_after = self._send(ing, 50.0)
+        self.assertEqual(len(r_after["alerts"]), 1)
+        ev = r_after["alerts"][0]
+        self.assertEqual(ev.event_type, "sensor_alert")
+        self.assertFalse(ev.details["reminder"])
+        self.assertTrue(ev.details["after_suppression"])
+
+        # Continued 50C -> 0 additional events
+        self.now_dt += timedelta(seconds=30)
+        self.assertEqual(self._send(ing, 50.0)["alerts"], [])
+
+        # t=140: normal 24C -> cleared with duration_sec measured from t=20 (120.0s)
+        self.now_dt += timedelta(seconds=30)
+        r_clr = self._send(ing, 24.0)
+        self.assertEqual(len(r_clr["alerts"]), 1)
+        clr = r_clr["alerts"][0]
+        self.assertEqual(clr.event_type, "sensor_alert_cleared")
+        self.assertEqual(clr.details["alert_event_id"], ev.event_id)
+        self.assertEqual(clr.details["alert_since"], t_suppressed_start.isoformat(timespec="milliseconds"))
+        self.assertAlmostEqual(clr.details["duration_sec"], 120.0)
+
+    def test_15_reminder_after_suppression_uses_unsuppressed_time(self):
+        cfg = dict(self.cfg)
+        cfg["rules"] = [{"type": "temperature", "op": ">", "value": 40, "hysteresis": 1.0, "cooldown_sec": 60, "repeat_sec": 120}]
+        ing = SensorIngestor(self.repo, cfg, clock=lambda: self.now_mono, wall_clock=lambda: self.now_dt)
+
+        # Open -> clear -> suppressed at t=20 -> unsuppressed alert at t=80
+        self._send(ing, 43.0)
+        self.now_dt += timedelta(seconds=10)
+        self._send(ing, 30.0)
+        self.now_dt += timedelta(seconds=10)
+        self._send(ing, 45.0)
+        self.now_dt += timedelta(seconds=60)
+        r_unsup = self._send(ing, 50.0)
+        self.assertEqual(len(r_unsup["alerts"]), 1)
+        self.assertTrue(r_unsup["alerts"][0].details["after_suppression"])
+
+        # t=190 (110s after t=80 < 120s) -> no reminder yet
+        self.now_dt += timedelta(seconds=110)
+        self.assertEqual(self._send(ing, 50.0)["alerts"], [])
+
+        # t=200 (120s after t=80) -> reminder=True
+        self.now_dt += timedelta(seconds=10)
+        r_rem = self._send(ing, 50.0)
+        self.assertEqual(len(r_rem["alerts"]), 1)
+        self.assertTrue(r_rem["alerts"][0].details["reminder"])
+
+    @unittest.skipUnless(HAS_FASTAPI, "fastapi/httpx not installed")
+    def test_16_backend_ignores_stale_rule_key_after_rule_change(self):
+        from backend.app import create_app
+        from backend.settings import BackendSettings
+
+        ing = SensorIngestor(self.repo, self.cfg, clock=lambda: self.now_mono, wall_clock=lambda: self.now_dt)
+        self._send(ing, 43.0)  # creates alert under temperature:>:40.0
+
+        shm_dir = self.root / "shm"
+        shm_dir.mkdir(exist_ok=True)
+        checker = MagicMock(spec=ServiceChecker)
+        checker.check.return_value = None
+
+        # App configured with new rule threshold 45 -> old 40.0 alert ignored -> alert_state is None
+        s45 = BackendSettings(root=self.root, db_path=self.db_path, snapshot_dir=Path("data/events"), shm_dir=shm_dir, sensor_rule_keys=frozenset({"temperature:>:45.0"}))
+        c45 = TestClient(create_app(s45, service_checker=checker, clock=lambda: self.now_dt))
+        self.assertIsNone(c45.get("/api/sensors").json()["items"][0]["alert_state"])
+
+        # App configured with rule 40 -> alert_state is alert
+        s40 = BackendSettings(root=self.root, db_path=self.db_path, snapshot_dir=Path("data/events"), shm_dir=shm_dir, sensor_rule_keys=frozenset({"temperature:>:40.0"}))
+        c40 = TestClient(create_app(s40, service_checker=checker, clock=lambda: self.now_dt))
+        self.assertEqual(c40.get("/api/sensors").json()["items"][0]["alert_state"]["state"], "alert")
 
 
 if __name__ == "__main__":

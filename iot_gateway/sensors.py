@@ -8,11 +8,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from database.models import Event
+from database.sensor_rules import VALID_RULE_OPS, make_rule_key
 
 logger = logging.getLogger(__name__)
 KST = timezone(timedelta(hours=9))
 SENSOR_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
-VALID_RULE_OPS = frozenset({">", ">=", "<", "<="})
 
 
 def _extract_topic_sensor_id(topic: str, topic_pattern: str = "edgesentinel/sensor/+/data") -> Optional[str]:
@@ -47,10 +47,6 @@ def _is_cleared(val: float, op: str, threshold: float, hysteresis: float) -> boo
     if op in ("<", "<="):
         return val >= (threshold + h)
     return False
-
-
-def make_rule_key(sensor_type: str, op: str, threshold: float) -> str:
-    return f"{sensor_type}:{op}:{repr(float(threshold))}"
 
 
 def _parse_kst_iso(raw: Optional[str]) -> Optional[datetime]:
@@ -462,6 +458,57 @@ class SensorIngestor:
                 )
                 return ev
             return None
+
+        # Still breached while suppressed -> emit alert once cooldown_sec has elapsed since suppressed start
+        if _compare(val, op, thr) and cur is not None and cur.get("suppressed"):
+            since_dt = _parse_kst_iso(cur.get("since"))
+            if measured_dt is not None and since_dt is not None and (measured_dt - since_dt).total_seconds() >= cooldown:
+                ev = Event(
+                    event_id=str(uuid.uuid4()),
+                    event_type="sensor_alert",
+                    class_name=reading["type"],
+                    confidence=1.0,
+                    bbox=[],
+                    camera_id=sid,
+                    captured_at=captured_at,
+                    inference_ms=None,
+                    snapshot_path=None,
+                    status="new",
+                    source="sensor",
+                    details={
+                        "state": "alert",
+                        "value": val,
+                        "unit": unit,
+                        "rule": rule_detail,
+                        "measured_at": measured_at,
+                        "reminder": False,
+                        "after_suppression": True,
+                    },
+                )
+                next_state = {
+                    "sensor_id": sid,
+                    "rule_key": rkey,
+                    "state": "alert",
+                    "since": cur["since"],
+                    "alert_event_id": ev.event_id,
+                    "suppressed": 0,
+                    "last_value": val,
+                    "last_measured_at": measured_at,
+                    "last_reminder_at": measured_at,
+                }
+                if self.repo.save_sensor_transition(ev, next_state):
+                    self._alert_states[state_key] = next_state
+                    self.alerts_created += 1
+                    logger.info(
+                        "Sensor alert opened after suppression %s (%s %s=%s%s)",
+                        ev.event_id,
+                        sid,
+                        reading["type"],
+                        val,
+                        unit,
+                    )
+                    return ev
+                return None
 
         # Still breached -> optional reminder if repeat_sec > 0 and not suppressed
         if _compare(val, op, thr) and repeat_sec > 0.0 and cur is not None and not cur.get("suppressed"):
