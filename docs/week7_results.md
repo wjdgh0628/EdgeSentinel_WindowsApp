@@ -106,3 +106,26 @@
   - `tests/test_week7.py`: 기존 `test_34`~`test_40`을 확정 쪽 + 히스테리시스 띠 다중 프레임 규칙에 맞게 갱신하고, 신규 5건(`test_45`~`test_49`: 4/5/6/7/10/20px 정확 도달, 라인 위 ±8px 30초 서 있기 0건, 띠 안 복귀 0건, 느린 왕복 `in`/`out`, `line_hysteresis` 범위 검사) 추가
 - **전체 테스트:** **204/204 통과 (`5.530s`)**
 - **Orange Pi 서비스 확인:** `edgesentinel-ai` 재시작 후 `show_status.py` `ai_engine: ok`, `overall=ok`, `/dev/shm/edgesentinel/analytics.json` 정상 갱신, 오류 로그 0건 확인 *(사람 직접 횡단 시험은 원격 실시간 미리보기·영상 재생 단계에서 진행)*
+
+## 원격 시험 도구 (실시간 미리보기 + 녹화 재생)
+
+### 구현 요약
+- **실시간 미리보기**: `analytics.preview` 설정(`enabled`, `interval_sec: 2.0`, `width: 640`, `jpeg_quality: 70`), `ai_engine/overlay.py`의 `draw_preview_frame` / `write_preview_atomic`으로 `/dev/shm/edgesentinel/preview.jpg` 원자적 저장, `analytics.json`에 `preview_ms` 기록(프레임당 평균 >1ms 시 경고). 백엔드 `GET /api/analytics/preview`(Bearer 인증, `Cache-Control: no-store`, `X-Preview-Age-Sec`, 404 처리).
+- **녹화 영상 재생 모드**: `ai_engine/video_source.py`(`VideoFileSource`), `ai_engine/replay.py`(`check_live_ai_running`, `run_replay`), `ai_engine/main.py` CLI(`--source`, `--out-dir`, `--source-fps`, `--realtime`, `--save-video`, `--start-time`, `--force`). 운영 DB/스냅샷/MQTT/`/dev/shm` 완전 격리, 영상 시각(`frame_idx / video_fps`) 기준 추적·체류·rearm, `details.replay=true`, `camera_id="replay"`, 운영 AI PID 살아있을 때 `--force` 없으면 종료 코드 2.
+- **CLI 도구**: `scripts/record_clip.py`(`--seconds` 1~120, `data/clips/` `.gitignore` 추가), `scripts/replay_check.py`(정수/범위 기대값 자동 판정).
+
+### 단위 테스트
+- `tests/test_week7_replay.py` 6건 추가(가짜 탐지기 `FakeDetector` + OpenCV 64×36 임시 mp4, NPU 불필요).
+- 전체 단위 테스트: **210/210 통과**.
+
+### 실기기 짧은 확인 (2026-12-21 KST)
+| 항목 | 결과 | 비고 |
+| --- | --- | --- |
+| `GET /api/analytics/preview` | 통과 (200 OK, `image/jpeg`, 46,268B) | `Cache-Control: no-store`, `X-Preview-Age-Sec: 0.7` |
+| `analytics.json` `preview_ms` | **2.88 ms** (2초 주기, ~0.10 ms/frame) | `fps: 15.0`, `infer_ms_avg: 57.0`, `analytics_ms_avg: 0.53` |
+| 운영 AI 실행 중 재생 PID 가드 | 통과 (종료 코드 2) | `Live edgesentinel-ai appears to be running (pid=19382)` |
+| 10초 클립 녹화 (`record_clip.py`) | 통과 (`data/clips/live_10s.mp4`) | 245프레임, 1280×720 @ 30.0fps (실내 책상 화각, 사람/모니터) |
+| DX-M1 NPU 재생 (`--save-video`) | 통과 (`/tmp/replay1`) | `frames=245`, `duration=8.17s`, `elapsed=23.77s`, `process_fps=10.3`, `avg_infer=69.75ms`, `avg_analytics=0.73ms`, `tracks_created=22`, `events={person_detected: 2}`, `annotated.mp4` 245프레임 960×540 |
+| `replay.db` 격리 & 메타 | 통과 (`replay_db_count=2`) | `camera_id="replay"`, `details.replay=True` |
+| `replay_check.py` | 통과 (`OVERALL: PASS`) | `lines.door.in/out=0`, `zones.entrance.enter/dwell=0` |
+| 운영 DB 비침해 확인 | 통과 (**3342 → 3342**, 변동 0건) | 시험 후 임시 클립·`/tmp/replay1` 삭제 및 서비스 복구 완료 |

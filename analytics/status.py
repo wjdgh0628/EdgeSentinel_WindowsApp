@@ -26,6 +26,7 @@ def build_analytics_status(
     active_tracks: Sequence[Track] = (),
     zones: Sequence[ZoneConfig] = (),
     line_counter: Optional[LineCounter] = None,
+    preview_ms: Optional[float] = None,
 ) -> Dict[str, Any]:
     if mode != "track":
         return {
@@ -35,6 +36,7 @@ def build_analytics_status(
             "fps": round(float(fps), 1),
             "infer_ms_avg": round(float(infer_ms_avg), 1),
             "analytics_ms_avg": round(float(analytics_ms_avg), 2),
+            "preview_ms": round(float(preview_ms), 2) if preview_ms is not None else None,
             "tracks": {},
             "zones": {},
             "lines": {},
@@ -64,6 +66,7 @@ def build_analytics_status(
         "fps": round(float(fps), 1),
         "infer_ms_avg": round(float(infer_ms_avg), 1),
         "analytics_ms_avg": round(float(analytics_ms_avg), 2),
+        "preview_ms": round(float(preview_ms), 2) if preview_ms is not None else None,
         "tracks": tracks_by_cls,
         "zones": zones_summary,
         "lines": lines_summary,

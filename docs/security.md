@@ -93,3 +93,9 @@ sudo ufw allow from 192.168.0.0/24 to any port 8000 proto tcp
 
 - 현재 `1885` 리스너는 평문 TCP 위에서 비밀번호 인증을 수행하므로, 같은 LAN 구간에서 패킷 스니핑에 노출될 수 있습니다.
 - 신뢰할 수 없는 네트워크나 보안 요구가 높은 현장에서는 사설 CA 인증서를 발급해 TLS 리스너(`8883`)를 추가해야 합니다(6주차 범위 외).
+
+## 실시간 미리보기 이미지 프라이버시
+
+- AI 엔진이 생성하는 미리보기 이미지(`/dev/shm/edgesentinel/preview.jpg`)는 메모리 파일시스템(`/dev/shm`)에만 원자적으로 기록되며 디스크에 저장되지 않습니다(재부팅 시 자동 소멸).
+- 미리보기 이미지는 기존 Bearer 토큰 인증이 적용된 읽기 전용 API(`GET /api/analytics/preview`, `Cache-Control: no-store`)를 통해서만 외부에 노출됩니다.
+- `config/config.yaml`에서 `analytics.preview.enabled: false`로 설정하면 미리보기 생성을 완전히 끌 수 있습니다.

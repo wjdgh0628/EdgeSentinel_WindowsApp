@@ -129,3 +129,8 @@ analytics:
       points: [[0.50, 0.30], [0.50, 0.95]]
       in_point: [0.75, 0.60]
       classes: ["person", "bicycle"]
+  preview:
+    enabled: true
+    interval_sec: 2.0
+    width: 640
+    jpeg_quality: 70

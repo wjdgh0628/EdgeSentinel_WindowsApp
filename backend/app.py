@@ -4,12 +4,13 @@ import hmac
 import logging
 import os
 import sqlite3
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Literal, Mapping, Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from pathlib import Path
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from backend.db import DatabaseUnavailable, connect_ro
@@ -344,6 +345,25 @@ def create_app(
         with connect_ro(settings.db_path, timeout=settings.busy_timeout_sec) as conn:
             stats = daily_stats(conn, from_ts, to_ts, uplink_min_captured_at=min_cap)
         return {"date": date_label, "from": from_ts, "to": to_ts, **stats}
+
+
+    @app.get("/api/analytics/preview")
+    def api_analytics_preview() -> Response:
+        preview_path = settings.shm_dir / "preview.jpg"
+        try:
+            st = preview_path.stat()
+            data = preview_path.read_bytes()
+        except OSError:
+            raise HTTPException(status_code=404, detail="Preview image not available")
+        age = round(max(0.0, time.time() - st.st_mtime), 1)
+        return Response(
+            content=data,
+            media_type="image/jpeg",
+            headers={
+                "Cache-Control": "no-store",
+                "X-Preview-Age-Sec": str(age),
+            },
+        )
 
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

@@ -307,4 +307,23 @@ def validate_config(cfg: Any) -> List[str]:
                         if bad_cls:
                             errors.append(f"{prefix}.classes {bad_cls!r} must be a subset of events.classes")
 
+
+    # 10. Analytics preview
+    pv_cfg = an_cfg.get("preview")
+    if pv_cfg is not None:
+        if not isinstance(pv_cfg, dict):
+            errors.append("analytics.preview must be a mapping")
+        else:
+            if "enabled" in pv_cfg and not isinstance(pv_cfg["enabled"], bool):
+                errors.append("analytics.preview.enabled must be a boolean")
+            pv_int = pv_cfg.get("interval_sec", 2.0)
+            if not _is_number(pv_int) or not (0.2 <= pv_int <= 60.0):
+                errors.append(f"analytics.preview.interval_sec invalid: {pv_int!r} (expected 0.2..60)")
+            pv_w = pv_cfg.get("width", 640)
+            if not (isinstance(pv_w, int) and not isinstance(pv_w, bool) and 160 <= pv_w <= 1920):
+                errors.append(f"analytics.preview.width invalid: {pv_w!r} (expected integer 160..1920)")
+            pv_q = pv_cfg.get("jpeg_quality", 70)
+            if not (isinstance(pv_q, int) and not isinstance(pv_q, bool) and 10 <= pv_q <= 100):
+                errors.append(f"analytics.preview.jpeg_quality invalid: {pv_q!r} (expected integer 10..100)")
+
     return errors

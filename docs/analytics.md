@@ -103,3 +103,73 @@ sudo systemctl start edgesentinel-ai
 - AI 엔진이 `analytics.status_interval_sec`(기본 `1.0`초)마다 원자적으로(`tmp` + `os.replace`) 기록합니다.
 - 주요 필드: `updated_at`, `instance_id`, `mode`, `fps`(최근 구간), `infer_ms_avg`, `analytics_ms_avg`, `tracks`(클래스별 확정 트랙 수), `zones.{id}.occupancy`(현재 `inside` 트랙 수, 가림 중 포함), `lines.{id}.{in, out}`(프로세스 시작 이후 누적), `since`.
 - **누적 카운트 vs DB 집계 차이:** `analytics.json`의 `lines`는 `ai_engine` 프로세스 시작(`since`) 이후 메모리 누적값이라 재시작 시 `0`으로 초기화됩니다. 하루·기간 단위 통계는 SQLite `events` 테이블의 `line_counts()`/`line_counts_by_bucket()` 집계 결과를 사용하세요.
+
+## 원격 시험 방법
+
+Orange Pi 앞에 직접 있지 않아도 원격(PC/SSH)에서 화각을 확인하고, 녹화 영상으로 추적·구역·라인 설정을 반복 검증할 수 있습니다.
+
+### 1) 실시간 미리보기로 화각 확인
+AI 엔진은 `analytics.preview.interval_sec`(기본 2.0초)마다 구역·라인(히스테리시스 띠 포함)·확정 트랙 박스·하단 중심점·시각/FPS를 그린 640px JPEG를 `/dev/shm/edgesentinel/preview.jpg`에 원자적으로 저장합니다.
+
+```bash
+# 방법 A: 백엔드 API (Bearer 토큰 인증, Cache-Control: no-store)
+curl -H "Authorization: Bearer $TOKEN" http://<Pi_IP>:8000/api/analytics/preview -o preview.jpg
+
+# 방법 B: SSH로 직접 복사
+scp orangepi@<Pi_IP>:/dev/shm/edgesentinel/preview.jpg .
+```
+
+미리보기에서 구역 다각형과 라인 위치(`IN` 표시 및 히스테리시스 띠)를 보면서 `config/config.yaml`의 정규화 좌표(`0.0~1.0`)를 조정합니다.
+
+### 2) 테스트 영상 녹화 또는 업로드
+NPU와 카메라 충돌을 피하기 위해 먼저 운영 AI 서비스를 중지합니다.
+
+```bash
+sudo systemctl stop edgesentinel-ai
+python3 scripts/record_clip.py --seconds 20 --out data/clips/test_walk.mp4
+```
+
+또는 PC·휴대폰으로 촬영한 영상(사람 전신이 지나가는 20~60초 장면)을 `scp`로 `data/clips/`에 올려 사용할 수 있습니다. 구역·라인 좌표가 0~1 정규화 비율이므로 해상도가 달라도 그대로 동작합니다.
+
+> **프라이버시 주의**: `data/clips/`는 `.gitignore`에 포함되어 있으나, 사람 얼굴이 담긴 테스트 영상은 시험이 끝난 뒤 즉시 삭제하세요.
+
+### 3) 녹화 영상 재생 시험 (`--source`)
+재생 모드는 운영 DB(`data/edgesentinel.db`), 운영 스냅샷(`data/events`), MQTT, `/dev/shm/edgesentinel/`을 일절 건드리지 않고 `--out-dir` 내부에만 결과를 기록합니다. 시간 기준은 벽시계가 아닌 **영상 시각(`frame_idx / video_fps`)**이므로 최대 속도로 재생해도 체류 시간(`dwell_sec`)과 라인 `rearm_sec`가 실제 시간과 동일하게 동작합니다.
+
+```bash
+# 운영 AI 서비스가 실행 중이면 PID 가드가 종료 코드 2로 차단합니다(--force로 우회 가능)
+sudo systemctl stop edgesentinel-ai
+
+python3 ai_engine/main.py \
+  --source data/clips/test_walk.mp4 \
+  --out-dir /tmp/replay1 \
+  --save-video \
+  --config config/config.yaml
+
+# 재생 완료 후 운영 서비스 재시작
+sudo systemctl start edgesentinel-ai
+```
+
+결과물(`/tmp/replay1/`):
+- `summary.json`: 프레임 수, 영상 길이, 평균 FPS·추론·분석 시간, 이벤트/라인/구역 집계
+- `annotated.mp4`: 주석이 그려진 결과 영상(가로 960px, `--save-video` 지정 시)
+- `replay.db`, `snapshots/`, `analytics.json`, `preview.jpg`
+
+### 4) 기대값 파일로 자동 판정 (`scripts/replay_check.py`)
+PC로 `annotated.mp4`를 가져와 실제 통과/체류 횟수를 확인한 뒤 기대값 YAML을 작성합니다.
+
+```yaml
+# clip.expect.yaml
+lines:
+  door: {in: 3, out: 2}
+zones:
+  entrance: {enter: 1, dwell: 1}
+events:
+  person_detected: {min: 1, max: 3}
+```
+
+```bash
+python3 scripts/replay_check.py --summary /tmp/replay1/summary.json --expect clip.expect.yaml
+```
+
+정수는 정확 일치, `{min, max}`는 범위 판정이며 하나라도 불일치하면 종료 코드 `1`을 반환합니다. 설정을 바꿀 때마다 같은 영상으로 재생 후 재검증할 수 있습니다.

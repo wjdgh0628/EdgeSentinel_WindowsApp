@@ -19,6 +19,8 @@ if str(PROJECT_ROOT) not in sys.path:
 from ai_engine.camera import CameraManager
 from ai_engine.detector import Detection
 from ai_engine.npu_adapter import NpuDetector
+from ai_engine.overlay import draw_preview_frame, write_preview_atomic
+from ai_engine.replay import check_live_ai_running, run_replay
 from analytics.tracker import IouTracker
 from analytics.lines import LineCounter, load_lines
 from analytics.status import build_analytics_status, write_analytics_status
@@ -149,6 +151,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--allow-cpu", action="store_true", help="Allow CPU fallback even if require_npu=true")
     parser.add_argument("--duration", type=float, default=0.0, help="Run for N seconds then exit (0 = infinite)")
     parser.add_argument("--conf", type=float, default=None, help="Override confidence threshold")
+    parser.add_argument("--source", type=Path, default=None, help="Video file path for offline replay mode")
+    parser.add_argument("--out-dir", type=Path, default=None, help="Output directory for replay mode (required with --source)")
+    parser.add_argument("--source-fps", type=float, default=15.0, help="Fallback FPS if video metadata FPS is invalid")
+    parser.add_argument("--realtime", action="store_true", help="Pace replay to video FPS")
+    parser.add_argument("--save-video", action="store_true", help="Save annotated.mp4 in out-dir during replay")
+    parser.add_argument("--start-time", type=str, default=None, help="Override replay start KST ISO timestamp")
+    parser.add_argument("--force", action="store_true", help="Allow replay even if live ai_engine heartbeat PID is running")
     return parser.parse_args()
 
 
@@ -158,6 +167,51 @@ def main() -> int:
     logger = setup_logging(cfg.get("logging", {}))
     if check_startup_config(cfg, logger) != 0:
         return 2
+
+    if args.source is not None:
+        if args.out_dir is None:
+            logger.error("--out-dir is required when using --source")
+            return 2
+        if not args.force:
+            live_pid = check_live_ai_running()
+            if live_pid is not None:
+                logger.error(
+                    "Live edgesentinel-ai appears to be running (pid=%d). "
+                    "Stop it first ('sudo systemctl stop edgesentinel-ai') or pass --force.",
+                    live_pid,
+                )
+                return 2
+        det_cfg_r = cfg.get("detector", {})
+        model_path_r = det_cfg_r.get("model_path")
+        if not model_path_r:
+            logger.error("detector.model_path is missing in %s", args.config)
+            return 1
+        conf_r = (
+            args.conf
+            if args.conf is not None
+            else float(det_cfg_r.get("confidence", det_cfg_r.get("conf_threshold", 0.25)))
+        )
+        detector_r = NpuDetector(
+            model_path=model_path_r,
+            conf_threshold=conf_r,
+            image_size=int(det_cfg_r.get("image_size", 640)),
+            target_classes=det_cfg_r.get("target_classes"),
+        )
+        start_dt_r = datetime.fromisoformat(args.start_time) if args.start_time else None
+        try:
+            run_replay(
+                source_path=args.source,
+                out_dir=args.out_dir,
+                cfg=cfg,
+                detector=detector_r,
+                source_fps=args.source_fps,
+                realtime=args.realtime,
+                save_video=args.save_video,
+                start_dt=start_dt_r,
+            )
+        finally:
+            detector_r.close()
+        return 0
 
     device_id = cfg.get("device_id", "orangepi-01")
     cam_cfg = cfg.get("camera", {})
@@ -253,6 +307,13 @@ def main() -> int:
     line_snapshots = bool(an_cfg.get("line_snapshots", False))
     status_interval_sec = float(an_cfg.get("status_interval_sec", 1.0))
     analytics_shm_path = Path("/dev/shm/edgesentinel/analytics.json")
+    preview_shm_path = Path("/dev/shm/edgesentinel/preview.jpg")
+    pv_cfg = an_cfg.get("preview") if isinstance(an_cfg.get("preview"), dict) else {}
+    preview_enabled = bool(pv_cfg.get("enabled", True))
+    preview_interval_sec = float(pv_cfg.get("interval_sec", 2.0))
+    preview_width = int(pv_cfg.get("width", 640))
+    preview_quality = int(pv_cfg.get("jpeg_quality", 70))
+    line_hyst_val = float(an_cfg.get("line_hysteresis", 0.02))
     tracker: Optional[IouTracker] = None
     zone_monitor: Optional[ZoneMonitor] = None
     line_counter: Optional[LineCounter] = None
@@ -322,6 +383,9 @@ def main() -> int:
     win_infer_ms = 0.0
     win_analytics_ms = 0.0
     last_analytics_write = 0.0
+    last_preview_write = 0.0
+    last_preview_ms: Optional[float] = None
+    win_preview_ms = 0.0
     last_publish_ts = 0.0
     last_resend_ts = 0.0
     npu_verified = False
@@ -438,6 +502,34 @@ def main() -> int:
             win_frames += 1
             win_infer_ms += detector.last_inference_ms
             win_analytics_ms += frame_an_ms
+
+            if preview_enabled and (last_frame - last_preview_write) >= preview_interval_sec:
+                t0_pv = time.perf_counter()
+                pv_ov = {
+                    "zones": zones_cfg if event_mode == "track" else [],
+                    "lines": lines_cfg if event_mode == "track" else [],
+                    "tracks": confirmed_tracks if event_mode == "track" else detections,
+                }
+                cur_fps = win_frames / max(0.001, last_frame - win_start_mono)
+                pv_img = draw_preview_frame(
+                    frame,
+                    pv_ov,
+                    width=preview_width,
+                    timestamp_str=datetime.now(KST).strftime("%H:%M:%S"),
+                    fps=cur_fps,
+                    line_hysteresis=line_hyst_val,
+                )
+                write_preview_atomic(preview_shm_path, pv_img, jpeg_quality=preview_quality)
+                last_preview_ms = (time.perf_counter() - t0_pv) * 1000.0
+                win_preview_ms += last_preview_ms
+                last_preview_write = last_frame
+                if win_frames > 0 and (win_preview_ms / win_frames) > 1.0:
+                    logger.warning(
+                        "Preview average overhead %.2fms/frame exceeds 1.0ms (last=%.2fms)",
+                        win_preview_ms / win_frames,
+                        last_preview_ms,
+                    )
+
             if (last_frame - last_analytics_write) >= status_interval_sec:
                 win_elapsed = max(0.001, last_frame - win_start_mono)
                 an_payload = build_analytics_status(
@@ -453,6 +545,7 @@ def main() -> int:
                     active_tracks=tracker.active_tracks() if tracker is not None else (),
                     zones=zones_cfg,
                     line_counter=line_counter,
+                    preview_ms=last_preview_ms,
                 )
                 write_analytics_status(analytics_shm_path, an_payload)
                 last_analytics_write = last_frame
@@ -460,6 +553,7 @@ def main() -> int:
                 win_frames = 0
                 win_infer_ms = 0.0
                 win_analytics_ms = 0.0
+                win_preview_ms = 0.0
 
             for event in new_events:
                 if event.event_type == "line_cross" and not line_snapshots:

@@ -13,3 +13,4 @@ data/
 *.dxnn
 .DS_Store
 *.passwd
+data/clips/
