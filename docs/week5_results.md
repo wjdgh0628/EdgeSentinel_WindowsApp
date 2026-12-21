@@ -71,3 +71,24 @@
 - `backend/app.py`: `_bearer_auth_middleware`에서 `hmac.compare_digest`를 UTF-8 바이트 비교 + `try/except (TypeError, UnicodeError)`로 감싸 비ASCII `Authorization` 헤더가 500 대신 401을 반환하도록 수정.
 - 단위 테스트: **104/104 통과** (`tests/test_week5_backend.py`에 비ASCII 토큰·스킴 누락·소문자 `bearer` 테스트 추가).
 - 실기기 확인: 서비스 파일 재복사 → `daemon-reload` → `systemctl restart edgesentinel-backend` → `active` 및 `curl -s 127.0.0.1:8000/api/health` 200 확인.
+
+## Day 4: 단일 파일 대시보드 (`backend/static/index.html`) (2026-12-21)
+
+- **변경 요약:**
+  - `backend/static/index.html`: 빌드 도구·외부 CDN·`innerHTML` 없이 순수 HTML/CSS/바닐라 JS로 작성한 한국어 오프라인 대시보드 구현
+    - 상단 상태 바(`/api/status`, 5초 폴링): `overall` 배지, 9개 상태 카드(AI 엔진, NPU, 카메라, 로컬 MQTT, 업링크, 센서, 저장, 서비스, 데이터 출처), `warnings` 한국어 풀이, 색+텍스트 병행 표시(`ok/connected`=초록, `degraded/stale/disconnected/starting/missing`=주황, `stalled/error`=빨강, `unknown/disabled/none`=회색)
+    - 오늘 통계(`/api/stats`, 60초), 최근 이벤트 표(`/api/events`, 5초, 유형/출처 필터, `next_before` 더 보기 + 새 이벤트 상단 추가·3초 강조, 클릭 시 상세 모달 + `fetch`→`blob` 스냅샷 및 닫을 때 `URL.revokeObjectURL`)
+    - 외부 센서 카드(`/api/sensors`, 5초) + 선택 센서 최근 1시간 1분 요약 inline SVG 꺾은선(avg + min~max 음영, 30초)
+    - 중복 폴링 방지, 8초 `AbortController` 타임아웃, `document.hidden` 일시중지/복귀 즉시 갱신, 연결 끊김 빨간 배너, 401 Bearer 토큰 입력 모달(`localStorage`), 800px 이하 반응형 레이아웃
+  - `backend/app.py`: `GET /` → `index.html`, `/static` → `StaticFiles` 마운트 (LAN 토큰 개방 모드에서도 인증 없이 접근 가능)
+- **단위 테스트:**
+  - 명령: `python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py tests/test_week5_backend.py -v`
+  - 결과: **106/106 통과 (`2.453s`)** *(신규 대시보드 서빙·토큰 우회·외부 URL 없음·`innerHTML` 미사용 검증 추가)*
+- **Orange Pi 실기기 브라우저 확인 (`2026-12-21 12:03 ~ 12:04 KST`, SSH 포트 포워딩 `127.0.0.1:8000`):**
+  1. `edgesentinel-backend` 재시작 후 `GET /` (`200 text/html`), `GET /static/index.html` (`200`) 확인 (**통과**)
+  2. `sim_sensor.py --count 4 --interval 1 --sensor-id env-01 --base 24 --spike-at 4 --spike-value 43` 발행 후 실제 브라우저(1280×900)에서 확인:
+     - `overall: OK`, 상태 카드 9개, 오늘 통계(`car 3, person 1031, temperature 3 / 센서 알림 3 / 측정값 2080`), 최근 이벤트 20건, 센서 카드 16개(`env-01 43 C`), `env-01` inline SVG 차트 정상 렌더링, 콘솔 오류 **0건** (**통과**)
+     - 카메라 이벤트(`f02571f3-01ad-45a9-a9d7-174a377494f9`) 클릭 시 상세 모달 및 스냅샷 이미지(`blob:` URL) 정상 표시 확인 (**통과**)
+  3. 대시보드 스크린샷 저장: `docs/images/week5_dashboard.png`
+
+![EdgeSentinel 대시보드](images/week5_dashboard.png)

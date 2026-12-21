@@ -39,12 +39,12 @@ EdgeSentinel/
 ├── database/              # models.py, db.py, event_repository.py
 ├── system_monitor/        # metrics.py, health.py, diagnostics.py, retention.py, system_status.py, main.py
 ├── recovery_manager/      # policy.py, main.py
-├── backend/               # app.py, settings.py, db.py(mode=ro), queries.py, timeutil.py, main.py
+├── backend/               # app.py, settings.py, db.py(mode=ro), queries.py, timeutil.py, main.py, static/index.html
 ├── iot_gateway/           # mqtt_client.py, shm.py, status.py, uplink.py, sensors.py, main.py
 ├── deploy/                # edgesentinel-{ai,monitor,recovery,gateway,backend}.service
 ├── config/config.yaml     # 단일 설정 파일
 ├── scripts/               # init_db, inspect_events, collect_calib, verify_npu_detector, verify_mqtt, sim_sensor, show_status
-├── tests/                 # 단위 테스트(104개) + 실기기 통합 테스트(2개)
+├── tests/                 # 단위 테스트(106개) + 실기기 통합 테스트(2개)
 ├── docs/                  # api.md, mqtt_topics.md, model_card.md, week2~5_results.md
 └── requirements.txt
 ```
@@ -116,10 +116,20 @@ sudo systemctl restart edgesentinel-backend
 
 *(참고: 토큰 없이 LAN 모드로 설정하면 서비스가 `failed`로 멈춘다(`RestartPreventExitStatus=2`). `journalctl -u edgesentinel-backend`로 원인 확인 후 `/etc/edgesentinel/backend.env`를 고치고 `sudo systemctl restart edgesentinel-backend`로 다시 시작한다.)*
 
+
+### 대시보드 접속 (`http://127.0.0.1:8000/`)
+
+기본 로컬 전용 모드에서는 PC에서 SSH 포트 포워딩 후 브라우저로 접속할 수 있습니다:
+
+```bash
+ssh -L 8000:127.0.0.1:8000 orangepi@<ORANGEPI_IP>
+# 브라우저에서 http://127.0.0.1:8000/ 접속
+```
+
 ## 4. 테스트 실행
 
 ```bash
-# 단위 테스트 (Mock 기반 — 104/104 통과)
+# 단위 테스트 (Mock 기반 — 106/106 통과)
 python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py tests/test_week5_backend.py -v
 
 # 실기기 통합 테스트 (서비스 중지 상태에서 실행)

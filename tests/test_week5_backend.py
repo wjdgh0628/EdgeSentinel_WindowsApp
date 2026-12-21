@@ -565,5 +565,39 @@ class TestWeek5Day2Backend(unittest.TestCase):
         self.assertEqual(r_lower.status_code, 200)
 
 
+    def test_23_dashboard_root_and_static_accessible_even_with_token(self):
+        from backend.app import create_app
+        from backend.settings import BackendSettings
+
+        r_root = self.client.get("/")
+        self.assertEqual(r_root.status_code, 200)
+        self.assertIn("text/html", r_root.headers.get("content-type", ""))
+
+        r_static = self.client.get("/static/index.html")
+        self.assertEqual(r_static.status_code, 200)
+
+        # LAN token mode: / and /static must still return 200 without Authorization header
+        lan_settings = BackendSettings(
+            root=self.root,
+            db_path=self.db_path,
+            snapshot_dir=Path("data/events"),
+            host="0.0.0.0",
+            port=8000,
+            shm_dir=self.shm_dir,
+        )
+        authed_app = create_app(lan_settings, service_checker=self.fake_checker, clock=lambda: self.now, auth_token="s3cr3t-token-123456")
+        authed_client = TestClient(authed_app)
+        self.assertEqual(authed_client.get("/").status_code, 200)
+        self.assertEqual(authed_client.get("/static/index.html").status_code, 200)
+        self.assertEqual(authed_client.get("/api/health").status_code, 401)
+
+    def test_24_dashboard_html_has_no_external_urls_and_no_innerhtml(self):
+        html_path = Path(__file__).resolve().parents[1] / "backend" / "static" / "index.html"
+        src = html_path.read_text(encoding="utf-8")
+        self.assertNotIn("http://", src)
+        self.assertNotIn("https://", src)
+        self.assertNotIn("innerHTML", src)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,968 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EdgeSentinel 대시보드</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --surface: #1e293b;
+    --surface2: #263348;
+    --border: #334155;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --err: #ef4444;
+    --unk: #64748b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Malgun Gothic", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.45;
+  }
+  .banner {
+    display: none;
+    background: #991b1b;
+    color: #fee2e2;
+    padding: 10px 16px;
+    font-weight: 600;
+    text-align: center;
+  }
+  .banner.show { display: block; }
+  .wrap {
+    max-width: 1280px;
+    margin: 0 auto;
+    padding: 16px;
+    transition: opacity 0.2s;
+  }
+  .wrap.dimmed { opacity: 0.55; }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 14px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .title-group { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .overall-badge {
+    font-size: 1.35rem;
+    font-weight: 700;
+    padding: 4px 14px;
+    border-radius: 8px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .meta { color: var(--muted); font-size: 0.9rem; }
+  .link-btn {
+    background: none;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    padding: 4px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 0.82rem;
+  }
+  .link-btn:hover { color: var(--text); border-color: var(--muted); }
+  .st-green { background: rgba(34, 197, 94, 0.18); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.45); }
+  .st-orange { background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.45); }
+  .st-red { background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.5); }
+  .st-gray { background: rgba(100, 116, 139, 0.22); color: #cbd5e1; border: 1px solid rgba(100, 116, 139, 0.45); }
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px;
+  }
+  .card-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 6px;
+  }
+  .card-title { font-size: 0.85rem; color: var(--muted); font-weight: 600; }
+  .pill {
+    font-size: 0.75rem;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+  .card-body { font-size: 0.88rem; color: var(--text); word-break: break-word; }
+  .warnings-bar {
+    display: none;
+    background: rgba(245, 158, 11, 0.15);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    color: #fde68a;
+    border-radius: 8px;
+    padding: 8px 12px;
+    margin-bottom: 12px;
+    font-size: 0.88rem;
+  }
+  .warnings-bar.show { display: block; }
+  .stats-line {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 14px;
+    margin-bottom: 16px;
+    font-size: 0.9rem;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+  }
+  .stats-line strong { color: #38bdf8; }
+  .grid-main {
+    display: grid;
+    grid-template-columns: 1.45fr 1fr;
+    gap: 16px;
+    align-items: start;
+  }
+  section {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px;
+  }
+  h2 {
+    margin: 0 0 10px 0;
+    font-size: 1.02rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .filters { display: flex; gap: 8px; flex-wrap: wrap; }
+  select, input[type="password"] {
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 5px 8px;
+    font-size: 0.85rem;
+  }
+  .table-wrap { overflow-x: auto; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.84rem;
+  }
+  th, td {
+    padding: 7px 8px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    white-space: nowrap;
+  }
+  th { color: var(--muted); font-weight: 600; }
+  tbody tr { cursor: pointer; transition: background 0.3s; }
+  tbody tr:hover { background: var(--surface2); }
+  tbody tr.highlight { background: rgba(56, 189, 248, 0.25); }
+  .more-wrap { text-align: center; margin-top: 10px; }
+  .btn {
+    background: #0284c7;
+    color: #fff;
+    border: none;
+    border-radius: 6px;
+    padding: 6px 14px;
+    cursor: pointer;
+    font-size: 0.85rem;
+    font-weight: 600;
+  }
+  .btn:disabled { opacity: 0.45; cursor: default; }
+  .sensor-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .sensor-card {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px;
+    cursor: pointer;
+  }
+  .sensor-card.active { border-color: #38bdf8; box-shadow: 0 0 0 1px #38bdf8; }
+  .sensor-val { font-size: 1.2rem; font-weight: 700; margin: 4px 0; }
+  .sensor-sub { font-size: 0.76rem; color: var(--muted); }
+  .chart-box {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px;
+  }
+  .chart-title { font-size: 0.85rem; color: var(--muted); margin-bottom: 6px; }
+  .modal-bg {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(2, 6, 23, 0.78);
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    z-index: 100;
+  }
+  .modal-bg.show { display: flex; }
+  .modal {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    max-width: 720px;
+    width: 100%;
+    max-height: 90vh;
+    overflow-y: auto;
+    padding: 16px;
+  }
+  .modal-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+  }
+  .snap-img {
+    width: 100%;
+    max-height: 380px;
+    object-fit: contain;
+    background: #000;
+    border-radius: 8px;
+    margin-bottom: 10px;
+  }
+  .snap-empty {
+    padding: 28px;
+    text-align: center;
+    background: var(--bg);
+    border: 1px dashed var(--border);
+    border-radius: 8px;
+    color: var(--muted);
+    margin-bottom: 10px;
+  }
+  .kv-grid {
+    display: grid;
+    grid-template-columns: 130px 1fr;
+    gap: 4px 10px;
+    font-size: 0.85rem;
+  }
+  .kv-k { color: var(--muted); }
+  @media (max-width: 800px) {
+    .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid-main { grid-template-columns: 1fr; }
+    .sensor-list { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div id="connBanner" class="banner"></div>
+<div id="mainWrap" class="wrap">
+  <header>
+    <div class="title-group">
+      <span id="overallBadge" class="overall-badge st-gray">UNKNOWN</span>
+      <div>
+        <div id="deviceTitle" style="font-weight:700;font-size:1.05rem;">EdgeSentinel</div>
+        <div id="lastUpdate" class="meta">갱신 대기 중...</div>
+      </div>
+    </div>
+    <div>
+      <button id="clearTokenBtn" class="link-btn" type="button">토큰 지우기</button>
+    </div>
+  </header>
+
+  <div id="statusCards" class="cards"></div>
+  <div id="warningsBar" class="warnings-bar"></div>
+  <div id="statsLine" class="stats-line">오늘 통계 불러오는 중...</div>
+
+  <div class="grid-main">
+    <section>
+      <h2>
+        <span>최근 이벤트</span>
+        <span class="filters">
+          <select id="typeFilter" aria-label="유형 필터"><option value="">전체 유형</option></select>
+          <select id="sourceFilter" aria-label="출처 필터">
+            <option value="">전체 출처</option>
+            <option value="camera">카메라</option>
+            <option value="sensor">센서</option>
+          </select>
+        </span>
+      </h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>시각</th><th>유형</th><th>클래스</th><th>신뢰도</th><th>출처</th><th>발행</th><th>업링크</th>
+            </tr>
+          </thead>
+          <tbody id="eventsBody"></tbody>
+        </table>
+      </div>
+      <div class="more-wrap">
+        <button id="loadMoreBtn" class="btn" type="button" disabled>더 보기</button>
+      </div>
+    </section>
+
+    <section>
+      <h2><span>외부 센서</span></h2>
+      <div id="sensorList" class="sensor-list"></div>
+      <div class="chart-box">
+        <div id="chartTitle" class="chart-title">센서를 선택하면 최근 1시간 추이(1분 요약)를 표시합니다.</div>
+        <div id="chartContainer"></div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<!-- Event Detail Modal -->
+<div id="eventModal" class="modal-bg" role="dialog" aria-modal="true">
+  <div class="modal">
+    <div class="modal-head">
+      <strong id="modalTitle">이벤트 상세</strong>
+      <button id="closeModalBtn" class="link-btn" type="button">닫기</button>
+    </div>
+    <div id="modalSnapArea"></div>
+    <div id="modalDetails" class="kv-grid"></div>
+  </div>
+</div>
+
+<!-- Token Modal -->
+<div id="tokenModal" class="modal-bg" role="dialog" aria-modal="true">
+  <div class="modal" style="max-width:420px;">
+    <div class="modal-head"><strong>인증 토큰 입력</strong></div>
+    <p class="meta" style="margin-top:0;">LAN 개방 모드입니다. Bearer 토큰을 입력하세요.</p>
+    <input id="tokenInput" type="password" placeholder="EDGESENTINEL_BACKEND_TOKEN" style="width:100%;margin-bottom:10px;">
+    <div style="text-align:right;">
+      <button id="saveTokenBtn" class="btn" type="button">저장</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  const TOKEN_KEY = "edgesentinel_token";
+  const FETCH_TIMEOUT_MS = 8000;
+  const SVG_NS = "http" + "://www.w3.org/2000/svg";
+
+  const state = {
+    lastOkTime: null,
+    events: [],
+    eventIds: new Set(),
+    nextBefore: null,
+    expanded: false,
+    selectedSensor: null,
+    lastStatus: null,
+    currentBlobUrl: null,
+    inFlight: { status: false, events: false, sensors: false, chart: false, stats: false },
+    timers: {},
+  };
+
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function clearChildren(node) {
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  function statusColorClass(st) {
+    if (st === "ok" || st === "connected") return "st-green";
+    if (st === "degraded" || st === "stale" || st === "disconnected" || st === "starting" || st === "missing") return "st-orange";
+    if (st === "stalled" || st === "error") return "st-red";
+    return "st-gray";
+  }
+
+  function fmtShortTime(iso) {
+    if (!iso) return "-";
+    const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2}:\d{2})/);
+    return m ? (m[2] + "-" + m[3] + " " + m[4]) : String(iso);
+  }
+
+  function fmtHmsNow() {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+  }
+
+  function setConnected(ok) {
+    const banner = document.getElementById("connBanner");
+    const wrap = document.getElementById("mainWrap");
+    if (ok) {
+      state.lastOkTime = fmtHmsNow();
+      banner.classList.remove("show");
+      wrap.classList.remove("dimmed");
+    } else {
+      banner.textContent = "백엔드 연결 끊김 — 마지막 성공 " + (state.lastOkTime || "없음");
+      banner.classList.add("show");
+      wrap.classList.add("dimmed");
+    }
+  }
+
+  function showTokenModal() {
+    document.getElementById("tokenModal").classList.add("show");
+    document.getElementById("tokenInput").focus();
+  }
+
+  function hideTokenModal() {
+    document.getElementById("tokenModal").classList.remove("show");
+  }
+
+  async function apiFetch(url, expectBlob) {
+    const ctrl = new AbortController();
+    const tid = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+    const headers = {};
+    const tok = localStorage.getItem(TOKEN_KEY);
+    if (tok) headers["Authorization"] = "Bearer " + tok;
+    try {
+      const resp = await fetch(url, { headers: headers, signal: ctrl.signal });
+      if (resp.status === 401) {
+        localStorage.removeItem(TOKEN_KEY);
+        showTokenModal();
+        throw new Error("unauthorized");
+      }
+      if (!resp.ok) {
+        const err = new Error("HTTP " + resp.status);
+        err.status = resp.status;
+        throw err;
+      }
+      setConnected(true);
+      return expectBlob ? await resp.blob() : await resp.json();
+    } catch (err) {
+      if (err.message !== "unauthorized" && !err.status) {
+        setConnected(false);
+      }
+      throw err;
+    } finally {
+      clearTimeout(tid);
+    }
+  }
+
+  function translateWarning(code, statusData) {
+    const up = (statusData && statusData.components && statusData.components.uplink) || {};
+    const sen = (statusData && statusData.components && statusData.components.sensors) || {};
+    const stats = sen.stats || {};
+    const st = (statusData && statusData.components && statusData.components.storage) || {};
+    if (code === "uplink_disconnected") return "상위 브로커 연결 끊김 (대기 " + (up.backlog ?? 0) + "건)";
+    if (code === "uplink_backlog_high") return "업링크 대기 과다 (" + (up.backlog ?? 0) + "건)";
+    if (code === "sensors_stale") return "응답 없는 센서 있음 (" + ((sen.stale && sen.stale.length) || 0) + "개)";
+    if (code === "sensor_inbox_backlog") return "센서 수신 대기 적체 (" + (stats.inbox_backlog ?? 0) + "건)";
+    if (code === "sensor_db_failed") return "센서 DB 저장 실패 발생 (" + (stats.db_failed ?? 0) + "건)";
+    if (code === "sensor_queue_dropped") return "센서 큐 초과 유실 (" + (stats.queue_dropped ?? 0) + "건)";
+    if (code === "spool_pending") return "DB 장애 스풀 대기 (" + (st.spool_count ?? 0) + "건)";
+    if (code === "monitor_not_writing") return "모니터가 상태 파일을 갱신하지 않음";
+    if (code.startsWith("source_stale:")) return "상태 파일 지연 (" + code.slice(13) + ")";
+    if (code.startsWith("service_inactive:")) return "서비스 비활성 (" + code.slice(17) + ")";
+    return code;
+  }
+
+  function renderStatus(data) {
+    state.lastStatus = data;
+    const overall = data.overall || "unknown";
+    const badge = document.getElementById("overallBadge");
+    badge.textContent = overall;
+    badge.className = "overall-badge " + statusColorClass(overall);
+    document.getElementById("deviceTitle").textContent = "EdgeSentinel — " + (data.device_id || "-");
+    document.getElementById("lastUpdate").textContent = "마지막 갱신: " + fmtShortTime(data.timestamp);
+
+    const c = data.components || {};
+    const svcUnits = (c.services && c.services.units) || {};
+    const activeCnt = Object.values(svcUnits).filter((v) => v === "active").length;
+    const totalCnt = Object.keys(svcUnits).length || 5;
+    const srcAges = Object.entries(data.sources || {})
+      .map(([k, v]) => k + ":" + (v.missing ? "없음" : (v.age_sec ?? "-") + "s"))
+      .join(", ");
+
+    const items = [
+      { title: "AI 엔진", st: (c.ai_engine && c.ai_engine.status) || "unknown", body: "인스턴스: " + ((c.ai_engine && c.ai_engine.instance_id) || (c.ai_engine && c.ai_engine.reason) || "-") },
+      { title: "NPU", st: (c.npu && c.npu.status) || "unknown", body: (c.npu && (c.npu.detail || c.npu.reason)) || "-" },
+      { title: "카메라", st: (c.camera && c.camera.status) || "unknown", body: (c.camera && c.camera.device ? (c.camera.device + " (프레임 " + (c.camera.frames_fresh ? "정상" : "지연") + ")") : ((c.camera && c.camera.reason) || "-")) },
+      { title: "로컬 MQTT", st: (c.mqtt && c.mqtt.status) || "unknown", body: "브로커 연결: " + (c.mqtt && c.mqtt.broker_connected === true ? "연결됨" : (c.mqtt && c.mqtt.broker_connected === false ? "끊김" : "-")) },
+      { title: "업링크", st: (c.uplink && c.uplink.status) || "unknown", body: "대기 " + ((c.uplink && c.uplink.backlog) ?? "-") + "건 / 최근: " + fmtShortTime(c.uplink && c.uplink.last_uplinked_at) },
+      { title: "센서", st: (c.sensors && c.sensors.status) || "unknown", body: (c.sensors && c.sensors.reason) ? c.sensors.reason : ("총 " + ((c.sensors && c.sensors.count) ?? 0) + "개 / 무응답 " + ((c.sensors && c.sensors.stale && c.sensors.stale.length) || 0) + "개") },
+      { title: "저장", st: (c.storage && c.storage.status) || "unknown", body: "디스크 " + ((c.storage && c.storage.disk_percent) ?? "-") + "% / 미발행 " + ((c.storage && c.storage.unpublished_count) ?? "-") + " / 스풀 " + ((c.storage && c.storage.spool_count) ?? "-") },
+      { title: "서비스", st: (c.services && c.services.status) || "unknown", body: "활성 " + activeCnt + "/" + totalCnt },
+      { title: "데이터 출처", st: data.served_from === "system_status" ? "ok" : "degraded", body: (data.served_from || "-") + " (" + srcAges + ")" },
+    ];
+
+    const container = document.getElementById("statusCards");
+    clearChildren(container);
+    for (const it of items) {
+      const card = el("div", "card");
+      const head = el("div", "card-head");
+      head.appendChild(el("span", "card-title", it.title));
+      head.appendChild(el("span", "pill " + statusColorClass(it.st), it.st));
+      card.appendChild(head);
+      card.appendChild(el("div", "card-body", it.body));
+      container.appendChild(card);
+    }
+
+    const warnBar = document.getElementById("warningsBar");
+    const warns = data.warnings || [];
+    if (warns.length > 0) {
+      warnBar.textContent = "주의: " + warns.map((w) => translateWarning(w, data)).join(" · ");
+      warnBar.classList.add("show");
+    } else {
+      warnBar.classList.remove("show");
+    }
+  }
+
+  function makeEventRow(ev, isNew) {
+    const tr = el("tr", isNew ? "highlight" : "");
+    tr.appendChild(el("td", "", fmtShortTime(ev.captured_at)));
+    tr.appendChild(el("td", "", ev.event_type));
+    tr.appendChild(el("td", "", ev.class_name));
+    tr.appendChild(el("td", "", Math.round((ev.confidence || 0) * 100) + "%"));
+    tr.appendChild(el("td", "", ev.source === "sensor" ? "센서" : "카메라"));
+    tr.appendChild(el("td", "", ev.published ? "✓" : "✗"));
+    tr.appendChild(el("td", "", ev.uplinked ? "✓" : "✗"));
+    tr.addEventListener("click", () => openEventModal(ev.event_id));
+    if (isNew) {
+      setTimeout(() => tr.classList.remove("highlight"), 3000);
+    }
+    return tr;
+  }
+
+  function renderEventsTable(newIds) {
+    const tbody = document.getElementById("eventsBody");
+    clearChildren(tbody);
+    if (state.events.length === 0) {
+      const tr = el("tr");
+      const td = el("td", "meta", "표시할 이벤트가 없습니다.");
+      td.colSpan = 7;
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    } else {
+      for (const ev of state.events) {
+        tbody.appendChild(makeEventRow(ev, newIds && newIds.has(ev.event_id)));
+      }
+    }
+    document.getElementById("loadMoreBtn").disabled = !state.nextBefore;
+  }
+
+  function buildEventsUrl(before) {
+    const params = new URLSearchParams();
+    params.set("limit", "20");
+    const et = document.getElementById("typeFilter").value;
+    const src = document.getElementById("sourceFilter").value;
+    if (et) params.set("event_type", et);
+    if (src) params.set("source", src);
+    if (before) params.set("before", before);
+    return "/api/events?" + params.toString();
+  }
+
+  async function pollEvents(reset) {
+    if (state.inFlight.events) return;
+    state.inFlight.events = true;
+    try {
+      const data = await apiFetch(buildEventsUrl(null), false);
+      const fetched = data.items || [];
+      if (reset || state.events.length === 0) {
+        state.events = fetched;
+        state.eventIds = new Set(fetched.map((x) => x.event_id));
+        state.nextBefore = data.next_before || null;
+        state.expanded = false;
+        renderEventsTable(null);
+      } else {
+        const fresh = [];
+        const newIds = new Set();
+        for (const item of fetched) {
+          if (!state.eventIds.has(item.event_id)) {
+            fresh.push(item);
+            newIds.add(item.event_id);
+            state.eventIds.add(item.event_id);
+          }
+        }
+        if (fresh.length > 0) {
+          state.events = fresh.concat(state.events);
+          if (!state.expanded && state.events.length > 20) {
+            state.events = state.events.slice(0, 20);
+            state.eventIds = new Set(state.events.map((x) => x.event_id));
+          }
+          renderEventsTable(newIds);
+        }
+        if (!state.expanded) {
+          state.nextBefore = data.next_before || null;
+          document.getElementById("loadMoreBtn").disabled = !state.nextBefore;
+        }
+      }
+    } catch (_) {
+    } finally {
+      state.inFlight.events = false;
+    }
+  }
+
+  async function loadMoreEvents() {
+    if (!state.nextBefore || state.inFlight.events) return;
+    state.inFlight.events = true;
+    try {
+      const data = await apiFetch(buildEventsUrl(state.nextBefore), false);
+      const fetched = data.items || [];
+      for (const item of fetched) {
+        if (!state.eventIds.has(item.event_id)) {
+          state.events.push(item);
+          state.eventIds.add(item.event_id);
+        }
+      }
+      state.nextBefore = data.next_before || null;
+      state.expanded = true;
+      renderEventsTable(null);
+    } catch (_) {
+    } finally {
+      state.inFlight.events = false;
+    }
+  }
+
+  async function loadEventTypes() {
+    try {
+      const data = await apiFetch("/api/events/types", false);
+      const sel = document.getElementById("typeFilter");
+      const current = sel.value;
+      const types = Array.from(new Set((data.items || []).map((x) => x.event_type))).sort();
+      clearChildren(sel);
+      sel.appendChild(el("option", "", "전체 유형"));
+      sel.firstChild.value = "";
+      for (const t of types) {
+        const opt = el("option", "", t);
+        opt.value = t;
+        sel.appendChild(opt);
+      }
+      sel.value = types.includes(current) ? current : "";
+    } catch (_) {}
+  }
+
+  function closeEventModal() {
+    document.getElementById("eventModal").classList.remove("show");
+    if (state.currentBlobUrl) {
+      URL.revokeObjectURL(state.currentBlobUrl);
+      state.currentBlobUrl = null;
+    }
+    clearChildren(document.getElementById("modalSnapArea"));
+  }
+
+  async function openEventModal(eventId) {
+    const modal = document.getElementById("eventModal");
+    const snapArea = document.getElementById("modalSnapArea");
+    const details = document.getElementById("modalDetails");
+    clearChildren(snapArea);
+    clearChildren(details);
+    snapArea.appendChild(el("div", "snap-empty", "불러오는 중..."));
+    document.getElementById("modalTitle").textContent = "이벤트 상세 (" + eventId + ")";
+    modal.classList.add("show");
+
+    try {
+      const ev = await apiFetch("/api/events/" + encodeURIComponent(eventId), false);
+      const rows = [
+        ["event_id", ev.event_id],
+        ["유형 / 클래스", ev.event_type + " / " + ev.class_name],
+        ["신뢰도", Math.round((ev.confidence || 0) * 100) + "%"],
+        ["출처 / 장치", ev.source + " / " + ev.camera_id],
+        ["bbox", JSON.stringify(ev.bbox || [])],
+        ["추론 시간", ev.inference_ms != null ? (ev.inference_ms + " ms") : "-"],
+        ["발생 시각", ev.captured_at || "-"],
+        ["DB 저장", ev.created_at || "-"],
+        ["로컬 발행", ev.mqtt_published_at || "미발행"],
+        ["상위 업링크", ev.uplink_forwarded_at || "미전달"],
+      ];
+      clearChildren(details);
+      for (const [k, v] of rows) {
+        details.appendChild(el("div", "kv-k", k));
+        details.appendChild(el("div", "", v));
+      }
+
+      clearChildren(snapArea);
+      if (!ev.snapshot_available) {
+        snapArea.appendChild(el("div", "snap-empty", "스냅샷 없음(보존 기간 경과)"));
+        return;
+      }
+      try {
+        const blob = await apiFetch("/api/events/" + encodeURIComponent(eventId) + "/snapshot", true);
+        if (state.currentBlobUrl) URL.revokeObjectURL(state.currentBlobUrl);
+        state.currentBlobUrl = URL.createObjectURL(blob);
+        const img = el("img", "snap-img");
+        img.alt = "이벤트 스냅샷";
+        img.src = state.currentBlobUrl;
+        snapArea.appendChild(img);
+      } catch (_) {
+        snapArea.appendChild(el("div", "snap-empty", "스냅샷 없음(보존 기간 경과)"));
+      }
+    } catch (_) {
+      clearChildren(snapArea);
+      snapArea.appendChild(el("div", "snap-empty", "상세 정보를 불러오지 못했습니다."));
+    }
+  }
+
+  function renderSensors(items) {
+    const list = document.getElementById("sensorList");
+    clearChildren(list);
+    if (!items || items.length === 0) {
+      list.appendChild(el("div", "meta", "등록된 센서 없음"));
+      return;
+    }
+    if (!state.selectedSensor || !items.some((s) => s.sensor_id === state.selectedSensor)) {
+      state.selectedSensor = items[0].sensor_id;
+      pollChart();
+    }
+    for (const s of items) {
+      const card = el("div", "sensor-card" + (s.sensor_id === state.selectedSensor ? " active" : ""));
+      const head = el("div", "card-head");
+      head.appendChild(el("strong", "", s.sensor_id));
+      if (s.stale === true) {
+        head.appendChild(el("span", "pill st-orange", "응답 없음"));
+      } else if (s.stale === false) {
+        head.appendChild(el("span", "pill st-green", "정상"));
+      } else {
+        head.appendChild(el("span", "pill st-gray", "미확인"));
+      }
+      card.appendChild(head);
+      card.appendChild(el("div", "sensor-val", s.value + " " + (s.unit || "")));
+      card.appendChild(el("div", "sensor-sub", "종류: " + s.type));
+      card.appendChild(el("div", "sensor-sub", "측정: " + fmtShortTime(s.measured_at)));
+      card.appendChild(el("div", "sensor-sub", "수신: " + fmtShortTime(s.last_seen || s.received_at)));
+      card.addEventListener("click", () => {
+        state.selectedSensor = s.sensor_id;
+        renderSensors(items);
+        pollChart();
+      });
+      list.appendChild(card);
+    }
+  }
+
+  function renderSvgChart(sensorId, buckets) {
+    const title = document.getElementById("chartTitle");
+    const box = document.getElementById("chartContainer");
+    clearChildren(box);
+    if (!buckets || buckets.length === 0) {
+      title.textContent = sensorId + " — 최근 1시간 요약 데이터 없음";
+      return;
+    }
+    const last = buckets[buckets.length - 1];
+    title.textContent = sensorId + " (최근 1시간, 1분 요약) — 마지막 평균: " + last.avg + " (" + fmtShortTime(last.start) + ")";
+
+    const W = 440, H = 180, padL = 42, padR = 12, padT = 14, padB = 26;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    let minV = Infinity, maxV = -Infinity;
+    for (const b of buckets) {
+      if (b.min < minV) minV = b.min;
+      if (b.max > maxV) maxV = b.max;
+    }
+    if (minV === maxV) { minV -= 1; maxV += 1; }
+    const xOf = (i) => padL + (buckets.length === 1 ? plotW / 2 : (i / (buckets.length - 1)) * plotW);
+    const yOf = (v) => padT + plotH - ((v - minV) / (maxV - minV)) * plotH;
+
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+    svg.setAttribute("width", "100%");
+    svg.setAttribute("height", String(H));
+
+    const ticks = [minV, (minV + maxV) / 2, maxV];
+    for (const tv of ticks) {
+      const y = yOf(tv);
+      const line = document.createElementNS(SVG_NS, "line");
+      line.setAttribute("x1", String(padL));
+      line.setAttribute("x2", String(W - padR));
+      line.setAttribute("y1", y.toFixed(1));
+      line.setAttribute("y2", y.toFixed(1));
+      line.setAttribute("stroke", "#334155");
+      line.setAttribute("stroke-dasharray", "3 3");
+      svg.appendChild(line);
+
+      const lbl = document.createElementNS(SVG_NS, "text");
+      lbl.setAttribute("x", String(padL - 5));
+      lbl.setAttribute("y", (y + 3).toFixed(1));
+      lbl.setAttribute("text-anchor", "end");
+      lbl.setAttribute("fill", "#94a3b8");
+      lbl.setAttribute("font-size", "10");
+      lbl.textContent = tv.toFixed(1);
+      svg.appendChild(lbl);
+    }
+
+    if (buckets.length >= 2) {
+      const upper = buckets.map((b, i) => xOf(i).toFixed(1) + "," + yOf(b.max).toFixed(1));
+      const lower = buckets.slice().reverse().map((b, idx) => {
+        const i = buckets.length - 1 - idx;
+        return xOf(i).toFixed(1) + "," + yOf(b.min).toFixed(1);
+      });
+      const poly = document.createElementNS(SVG_NS, "polygon");
+      poly.setAttribute("points", upper.concat(lower).join(" "));
+      poly.setAttribute("fill", "rgba(56, 189, 248, 0.18)");
+      svg.appendChild(poly);
+
+      const pl = document.createElementNS(SVG_NS, "polyline");
+      pl.setAttribute("points", buckets.map((b, i) => xOf(i).toFixed(1) + "," + yOf(b.avg).toFixed(1)).join(" "));
+      pl.setAttribute("fill", "none");
+      pl.setAttribute("stroke", "#38bdf8");
+      pl.setAttribute("stroke-width", "2");
+      svg.appendChild(pl);
+    }
+
+    for (let i = 0; i < buckets.length; i++) {
+      const dot = document.createElementNS(SVG_NS, "circle");
+      dot.setAttribute("cx", xOf(i).toFixed(1));
+      dot.setAttribute("cy", yOf(buckets[i].avg).toFixed(1));
+      dot.setAttribute("r", "3");
+      dot.setAttribute("fill", "#38bdf8");
+      svg.appendChild(dot);
+    }
+
+    const firstLbl = document.createElementNS(SVG_NS, "text");
+    firstLbl.setAttribute("x", String(padL));
+    firstLbl.setAttribute("y", String(H - 6));
+    firstLbl.setAttribute("fill", "#94a3b8");
+    firstLbl.setAttribute("font-size", "10");
+    firstLbl.textContent = fmtShortTime(buckets[0].start).slice(6);
+    svg.appendChild(firstLbl);
+
+    const lastLbl = document.createElementNS(SVG_NS, "text");
+    lastLbl.setAttribute("x", String(W - padR));
+    lastLbl.setAttribute("y", String(H - 6));
+    lastLbl.setAttribute("text-anchor", "end");
+    lastLbl.setAttribute("fill", "#94a3b8");
+    lastLbl.setAttribute("font-size", "10");
+    lastLbl.textContent = fmtShortTime(last.start).slice(6);
+    svg.appendChild(lastLbl);
+
+    box.appendChild(svg);
+  }
+
+  async function pollStatus() {
+    if (state.inFlight.status) return;
+    state.inFlight.status = true;
+    try {
+      const data = await apiFetch("/api/status", false);
+      renderStatus(data);
+    } catch (_) {
+    } finally {
+      state.inFlight.status = false;
+    }
+  }
+
+  async function pollSensors() {
+    if (state.inFlight.sensors) return;
+    state.inFlight.sensors = true;
+    try {
+      const data = await apiFetch("/api/sensors", false);
+      renderSensors(data.items || []);
+    } catch (_) {
+    } finally {
+      state.inFlight.sensors = false;
+    }
+  }
+
+  async function pollChart() {
+    if (!state.selectedSensor || state.inFlight.chart) return;
+    state.inFlight.chart = true;
+    const sid = state.selectedSensor;
+    try {
+      const data = await apiFetch("/api/sensors/" + encodeURIComponent(sid) + "/summary?bucket=1m", false);
+      renderSvgChart(sid, data.items || []);
+    } catch (_) {
+    } finally {
+      state.inFlight.chart = false;
+    }
+  }
+
+  async function pollStats() {
+    if (state.inFlight.stats) return;
+    state.inFlight.stats = true;
+    try {
+      const data = await apiFetch("/api/stats", false);
+      const line = document.getElementById("statsLine");
+      clearChildren(line);
+      const cls = data.events_by_class || {};
+      const clsEntries = Object.entries(cls);
+      const clsStr = clsEntries.length ? clsEntries.map(([k, v]) => k + " " + v).join(", ") : "없음";
+
+      const sp1 = el("span");
+      sp1.appendChild(document.createTextNode("오늘(" + (data.date || "-") + ") 클래스별 이벤트: "));
+      sp1.appendChild(el("strong", "", clsStr));
+      const sp2 = el("span");
+      sp2.appendChild(document.createTextNode("센서 알림: "));
+      sp2.appendChild(el("strong", "", String(data.sensor_alerts ?? 0)));
+      const sp3 = el("span");
+      sp3.appendChild(document.createTextNode("센서 측정값: "));
+      sp3.appendChild(el("strong", "", String(data.readings_count ?? 0)));
+      line.appendChild(sp1);
+      line.appendChild(sp2);
+      line.appendChild(sp3);
+    } catch (_) {
+    } finally {
+      state.inFlight.stats = false;
+    }
+  }
+
+  function startPollers() {
+    stopPollers();
+    state.timers.status = setInterval(() => { if (!document.hidden) pollStatus(); }, 5000);
+    state.timers.events = setInterval(() => { if (!document.hidden) pollEvents(false); }, 5000);
+    state.timers.sensors = setInterval(() => { if (!document.hidden) pollSensors(); }, 5000);
+    state.timers.chart = setInterval(() => { if (!document.hidden) pollChart(); }, 30000);
+    state.timers.stats = setInterval(() => { if (!document.hidden) { pollStats(); loadEventTypes(); } }, 60000);
+  }
+
+  function stopPollers() {
+    for (const k of Object.keys(state.timers)) {
+      clearInterval(state.timers[k]);
+      delete state.timers[k];
+    }
+  }
+
+  function refreshAll() {
+    pollStatus();
+    pollEvents(false);
+    pollSensors();
+    pollChart();
+    pollStats();
+    loadEventTypes();
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      stopPollers();
+    } else {
+      refreshAll();
+      startPollers();
+    }
+  });
+
+  document.getElementById("typeFilter").addEventListener("change", () => pollEvents(true));
+  document.getElementById("sourceFilter").addEventListener("change", () => pollEvents(true));
+  document.getElementById("loadMoreBtn").addEventListener("click", loadMoreEvents);
+  document.getElementById("closeModalBtn").addEventListener("click", closeEventModal);
+  document.getElementById("eventModal").addEventListener("click", (e) => {
+    if (e.target.id === "eventModal") closeEventModal();
+  });
+  document.getElementById("clearTokenBtn").addEventListener("click", () => {
+    localStorage.removeItem(TOKEN_KEY);
+    showTokenModal();
+  });
+  document.getElementById("saveTokenBtn").addEventListener("click", () => {
+    const val = document.getElementById("tokenInput").value.trim();
+    if (val) {
+      localStorage.setItem(TOKEN_KEY, val);
+      document.getElementById("tokenInput").value = "";
+      hideTokenModal();
+      refreshAll();
+    }
+  });
+
+  refreshAll();
+  startPollers();
+})();
+</script>
+</body>
+</html>

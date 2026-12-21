@@ -8,7 +8,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Literal, Mapping, Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request
+from pathlib import Path
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from backend.db import DatabaseUnavailable, connect_ro
 from backend.queries import (
@@ -40,6 +42,7 @@ from system_monitor.system_status import (
 )
 
 logger = logging.getLogger("edgesentinel.backend")
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 MIN_TOKEN_LEN = 16
 
@@ -331,5 +334,15 @@ def create_app(
         with connect_ro(settings.db_path, timeout=settings.busy_timeout_sec) as conn:
             stats = daily_stats(conn, from_ts, to_ts)
         return {"date": date_label, "from": from_ts, "to": to_ts, **stats}
+
+    if STATIC_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @app.get("/")
+    def index_page() -> FileResponse:
+        index_file = STATIC_DIR / "index.html"
+        if not index_file.is_file():
+            raise HTTPException(status_code=404, detail="dashboard_not_found")
+        return FileResponse(path=str(index_file), media_type="text/html")
 
     return app
