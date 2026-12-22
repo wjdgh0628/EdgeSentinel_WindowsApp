@@ -149,3 +149,23 @@ Orange Pi(Python 3.10.12): 244건 실행, 243 통과, 1 skip(Playwright).
 
 ### 3) 라이선스
 - `LICENSE`에 gnu.org의 AGPL-3.0 원문을 그대로 추가함(GitHub 템플릿과 문구 일치 확인). README에 라이선스 절, `CHANGELOG.md` 추가.
+
+### 4) 운영 장치 최종 확인 (KST, 커밋 `4562667`)
+| 항목 | 결과 |
+| --- | --- |
+| `sudo scripts/install.sh` | 유닛 7개 모두 변경 없음, env 2개 보존 |
+| 수동 백업(15:27:35) | `edgesentinel-20261222-152735.db`, 4,239,360B, 이벤트 6,523건, `integrity_check` `ok` |
+| 재부팅 1회(15:27:48 부팅) | 서비스 5종과 백업 타이머가 자동 시작해 `active`, 서비스 재시작 0회 |
+| 재부팅 약 3분 뒤 상태 | `overall=ok`, 14.5fps, `spool=0`, 경고 없음 |
+| 데이터 | 이벤트 6,496건(재부팅 전) → 6,575건(재부팅 후), 센서 측정값 0건 그대로, DB `integrity_check` `ok` |
+| 업링크 | `uplink.enabled: false`, 1884 시험 브로커 없음 |
+
+- 백업 로그는 확인하지 못함. 이 장치에는 재부팅 전 systemd 로그가 남지 않아 백업 파일을 직접 열어 확인함.
+- `deploy/journald/` 설정은 운영 장치에 설치돼 있지 않음(선택 항목).
+
+### 5) 최종 테스트 수
+| 환경 | 결과 |
+| --- | --- |
+| Orange Pi (운영 폴더, 새 clone + 새 venv) | 257건 실행, 256 통과, 1 skip(Playwright) |
+| GitHub Actions | [커밋 `4562667` 성공](https://github.com/wjdgh0628/sideproject_EdgeSentinel/actions/runs/50989858765) |
+| Windows 11 PC | 데모만 지원. 테스트는 일부 실패(1절) |
