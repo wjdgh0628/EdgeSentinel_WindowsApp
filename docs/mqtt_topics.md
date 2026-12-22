@@ -102,7 +102,7 @@
 - **`status` vs `ai_engine` 차이:**
   - `ai_engine`: heartbeat 기반 `evaluate()` 결과 그대로(`starting`/`ok`/`degraded`/`stalled`/`unknown`)를 나타냅니다.
   - `status`: `ai_engine`과 `components`(`npu`, `camera`, `disk`, `mqtt`)를 종합한 전체 장치 상태입니다. `components.sensors`(`none` / `ok` / `stale` / `gateway_stale`)는 정보용이며 `stale`·`gateway_stale`이어도 전체 `status`를 `degraded`로 올리지 않습니다. `npu.status`가 `"unknown"`(CLI 미설치)인 경우에는 `degraded`로 올리지 않으며, 장치 노드 부재 또는 CLI 실패 시에만 `degraded`가 됩니다.
-- `recovery_manager`는 `ai_engine` 루프 정지(`stalled`)일 때만 재시작을 수행하며, `npu`/`camera`/`disk`/`mqtt` 장애로 인한 `degraded` 상태에서는 불필요한 재시작을 하지 않습니다.
+- `recovery_manager`는 `ai_engine` 루프 정지(`stalled`)이거나 추론이 30초 넘게 계속 실패할 때만 재시작합니다. 추론이 계속 실패해도 `ai_engine` 값은 `degraded`입니다. 그 밖의 `npu`/`camera`/`disk`/`mqtt` 장애로 인한 `degraded` 상태에서는 재시작하지 않습니다.
 - 브로커 장애 시 상태는 `/dev/shm` 파일(`/dev/shm/edgesentinel/health.json`, `/dev/shm/edgesentinel/gateway_status.json`)과 journal로 확인합니다.
 
 ## 5. 복구 이벤트 JSON (`edgesentinel/system/recovery`)
@@ -118,6 +118,7 @@
 }
 ```
 
+- `reason`: `loop_stalled`(루프 정지) / `inference_failing`(추론 연속 실패)
 - `action`: `dry_run_would_kill` / `kill_for_restart` / `kill_failed` / `limit_reached`
 
 ## 6. 게이트웨이 상태 JSON (`edgesentinel/gateway/status`, retain=true)

@@ -27,7 +27,7 @@
 
 **자가 진단·복구** ([자세히](docs/architecture.md))
 - NPU, 카메라, 디스크, MQTT, 서비스 상태를 5초마다 점검
-- 30초 넘게 멈춘 AI를 강제 종료하고 systemd가 재시작(횟수 제한 있음)
+- 30초 넘게 멈추거나 추론이 계속 실패하는 AI를 강제 종료하고 systemd가 재시작(횟수 제한 있음)
 - DB 저장 실패 시 파일로 임시 보관, 매일 DB 백업
 
 **오프라인 게이트웨이** ([자세히](docs/mqtt_topics.md))
@@ -101,7 +101,7 @@ python3 scripts/show_status.py
 python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week*.py
 ```
 
-NPU와 카메라 없이 돌아가며 247건 중 1건(Playwright 화면 시험)은 Playwright가 없으면 건너뜁니다. 실기기 시험 `tests/test_hardware_integration.py`는 AI 서비스를 멈춘 Orange Pi에서 따로 실행합니다.
+NPU와 카메라 없이 돌아가며 257건 중 1건(Playwright 화면 시험)은 Playwright가 없으면 건너뜁니다. 실기기 시험 `tests/test_hardware_integration.py`는 AI 서비스를 멈춘 Orange Pi에서 따로 실행합니다.
 
 ## 하드웨어와 소프트웨어
 

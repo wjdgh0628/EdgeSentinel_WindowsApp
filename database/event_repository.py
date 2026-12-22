@@ -1,15 +1,19 @@
 import json
 import logging
 import sqlite3
+import time
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from .db import connect, init_db
 from .models import Event
 
 logger = logging.getLogger(__name__)
 KST = timezone(timedelta(hours=9))
+# A DB call this slow counts as lock contention when lock_backoff_sec is set.
+SLOW_DB_SEC = 1.0
 FIELDS = (
     "event_id",
     "event_type",
@@ -37,15 +41,47 @@ def _utc_sqlite_to_kst_iso(ts: Optional[str]) -> Optional[str]:
 
 
 class EventRepository:
-    def __init__(self, db_path: Path, busy_timeout_sec: float = 5.0) -> None:
+    """SQLite event store.
+
+    ``lock_backoff_sec`` > 0 is for callers that must not block for long (the AI loop). After a call
+    hits a locked or very slow DB, further calls fail at once for that long instead of each waiting
+    ``busy_timeout_sec``, so the waits of one loop pass cannot add up.
+    """
+
+    def __init__(
+        self,
+        db_path: Path,
+        busy_timeout_sec: float = 5.0,
+        lock_backoff_sec: float = 0.0,
+    ) -> None:
         self.db_path = Path(db_path)
         self.busy_timeout_sec = float(busy_timeout_sec)
+        self.lock_backoff_sec = float(lock_backoff_sec)
+        self._blocked_until = 0.0
         self.saved_count = 0
         self.failed_count = 0
         init_db(self.db_path, timeout=self.busy_timeout_sec)
 
-    def _connect(self):
-        return connect(self.db_path, timeout=self.busy_timeout_sec)
+    @property
+    def db_blocked(self) -> bool:
+        return time.monotonic() < self._blocked_until
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        if self.db_blocked:
+            raise sqlite3.OperationalError("database is locked (backing off)")
+        t0 = time.monotonic()
+        locked = False
+        try:
+            with connect(self.db_path, timeout=self.busy_timeout_sec) as conn:
+                yield conn
+        except sqlite3.OperationalError as exc:
+            locked = "locked" in str(exc)
+            raise
+        finally:
+            now = time.monotonic()
+            if self.lock_backoff_sec > 0 and (locked or now - t0 >= SLOW_DB_SEC):
+                self._blocked_until = now + self.lock_backoff_sec
 
     @staticmethod
     def _parse_details(raw: Any) -> Optional[Dict[str, Any]]:

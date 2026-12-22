@@ -50,6 +50,8 @@ class EventPublisher:
     def retry_unmarked(self) -> int:
         marked = 0
         for event_id in list(self._acked_unmarked):
+            if getattr(self.repo, "db_blocked", False) is True:
+                break
             if self.repo.mark_published(event_id):
                 del self._acked_unmarked[event_id]
                 marked += 1

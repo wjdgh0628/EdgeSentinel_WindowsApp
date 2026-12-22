@@ -34,9 +34,10 @@ from event_manager.snapshot_manager import SnapshotManager
 from event_manager.spool import EventSpool
 from iot_gateway.mqtt_client import MqttClient
 from system_monitor.config_check import validate_config
-from system_monitor.health import new_instance_id, write_heartbeat
+from system_monitor.health import InferenceFailureTracker, new_instance_id, write_heartbeat
 
 KST = timezone(timedelta(hours=9))
+DB_LOCK_BACKOFF_SEC = 5.0
 
 
 def load_config(config_path: Path) -> Dict[str, Any]:
@@ -322,6 +323,7 @@ def main() -> int:
     repo = EventRepository(
         PROJECT_ROOT / st_cfg.get("db_path", "data/edgesentinel.db"),
         busy_timeout_sec=float(st_cfg.get("busy_timeout_sec", 5.0)),
+        lock_backoff_sec=DB_LOCK_BACKOFF_SEC,
     )
     spool = EventSpool(PROJECT_ROOT / "data" / "spool")
     publisher: Optional[EventPublisher] = None
@@ -365,6 +367,7 @@ def main() -> int:
     last_publish_ts = 0.0
     last_resend_ts = 0.0
     npu_verified = False
+    infer_failures = InferenceFailureTracker()
     exit_code = 0
     last_beat = 0.0
     start_ts = time.monotonic()
@@ -404,7 +407,15 @@ def main() -> int:
 
             if now_mono - last_beat >= 1.0:
                 try:
-                    write_heartbeat(heartbeat_path, frame_count, last_frame, instance_id, phase="running")
+                    write_heartbeat(
+                        heartbeat_path,
+                        frame_count,
+                        last_frame,
+                        instance_id,
+                        phase="running",
+                        infer_error_since=infer_failures.since,
+                        infer_error_last=infer_failures.last,
+                    )
                 except OSError as exc:
                     logger.warning("Heartbeat write failed: %s", exc)
                 last_beat = now_mono
@@ -432,9 +443,11 @@ def main() -> int:
                 detections = detector.detect(frame)
             except Exception as exc:
                 error_count += 1
+                infer_failures.failure(time.monotonic())
                 logger.exception("Inference error: %s", exc)
                 continue
 
+            infer_failures.success()
             frame_count += 1
             last_frame = time.monotonic()
             total_infer_ms += detector.last_inference_ms

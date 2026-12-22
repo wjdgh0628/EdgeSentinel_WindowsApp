@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 
 from iot_gateway.mqtt_client import MqttClient, TOPICS
 from recovery_manager.policy import RestartLimiter
-from system_monitor.health import evaluate, read_heartbeat
+from system_monitor.health import evaluate, inference_failing, read_heartbeat
 
 SERVICE = "edgesentinel-ai.service"
 KILL_VERIFY_TIMEOUT_SEC = 30.0
@@ -40,7 +40,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--enable-kill",
         action="store_true",
-        help="Enable SIGKILL on stalled ai_engine (default: dry-run log/MQTT only)",
+        help="Enable SIGKILL on stalled or inference-failing ai_engine (default: dry-run log/MQTT only)",
     )
     return parser.parse_args()
 
@@ -67,13 +67,14 @@ def evaluate_recovery_step(
             kill_times.clear()
         last_instance_id = instance_id
 
-    if (
-        pid > 0
-        and hb
-        and hb.get("pid") == pid
-        and instance_id
-        and evaluate(hb, now_mono) == "stalled"
-    ):
+    reason: Optional[str] = None
+    if pid > 0 and hb and hb.get("pid") == pid and instance_id:
+        if evaluate(hb, now_mono) == "stalled":
+            reason = "loop_stalled"
+        elif inference_failing(hb, now_mono):
+            reason = "inference_failing"
+
+    if reason is not None:
         action: Optional[str] = None
         should_kill = False
 
@@ -99,13 +100,15 @@ def evaluate_recovery_step(
                 reported.add(key)
                 if not enable_kill:
                     logger.warning(
-                        "[DRY-RUN] ai_engine stalled (pid=%d, instance_id=%s): auto-kill disabled",
+                        "[DRY-RUN] ai_engine %s (pid=%d, instance_id=%s): auto-kill disabled",
+                        reason,
                         pid,
                         instance_id,
                     )
                 else:
                     logger.warning(
-                        "ai_engine stalled (pid=%d, instance_id=%s): %s",
+                        "ai_engine %s (pid=%d, instance_id=%s): %s",
+                        reason,
                         pid,
                         instance_id,
                         action,
@@ -116,7 +119,7 @@ def evaluate_recovery_step(
                         "service": SERVICE,
                         "pid": pid,
                         "instance_id": instance_id,
-                        "reason": "loop_stalled",
+                        "reason": reason,
                         "action": action,
                         "time": time.time() if wall_time is None else wall_time,
                     },
