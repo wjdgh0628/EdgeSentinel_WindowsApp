@@ -6,7 +6,7 @@ NPU와 카메라가 없는 PC에서 대시보드가 움직이는 모습을 봅�
 
 ### 준비
 
-- Python 3.10 (Orange Pi, CI와 같은 버전). `requirements-dev.txt`에 고정한 numpy 2.2.6은 Python 3.10~3.13용 설치 파일만 제공하므로 3.14 이상에서는 설치되지 않습니다.
+- Python 3.10 (Orange Pi, CI와 같은 버전). `requirements-dev.txt`에 고정한 numpy 2.2.6은 Python 3.10~3.13용 설치 파일만 제공하므로 3.14 이상에서는 설치되지 않습니다. Windows에서는 데모만 지원하고, 전체 테스트는 Linux에서 실행합니다.
 - 처음 한 번은 패키지와 영상(약 8MB)을 내려받을 인터넷 연결이 필요합니다. 그 뒤에는 오프라인에서 동작합니다.
 
 Linux / macOS:

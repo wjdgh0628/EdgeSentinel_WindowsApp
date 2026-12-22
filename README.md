@@ -101,7 +101,7 @@ python3 scripts/show_status.py
 python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week*.py
 ```
 
-NPU와 카메라 없이 돌아가며 257건 중 1건(Playwright 화면 시험)은 Playwright가 없으면 건너뜁니다. 실기기 시험 `tests/test_hardware_integration.py`는 AI 서비스를 멈춘 Orange Pi에서 따로 실행합니다.
+Linux에서 실행합니다(Python 3.10, NPU와 카메라는 필요 없음). 일부 시험이 POSIX 신호와 bash를 사용해 Windows에서는 실패합니다. 257건 중 1건(Playwright 화면 시험)은 Playwright가 없으면 건너뜁니다. 실기기 시험 `tests/test_hardware_integration.py`는 AI 서비스를 멈춘 Orange Pi에서 따로 실행합니다.
 
 ## 하드웨어와 소프트웨어
 
@@ -126,5 +126,12 @@ DX-RT, 드라이버, 펌웨어, `dx-engine`은 서로 맞춰 확인한 버전이
 ## 문서
 
 - **사용 문서**: [데모](docs/demo.md) · [설치·운영](docs/operations.md) · [보안](docs/security.md) · [영상 분석](docs/analytics.md) · [REST API](docs/api.md) · [MQTT 토픽](docs/mqtt_topics.md) · [모델 카드](docs/model_card.md)
-- **설계와 결과**: [구조](docs/architecture.md) · [최종 보고서](docs/final_report.md)
+- **설계와 결과**: [구조](docs/architecture.md) · [최종 보고서](docs/final_report.md) · [변경 기록](CHANGELOG.md)
 - **개발 기록**: [2주차](docs/week2_results.md) · [3주차](docs/week3_results.md) · [4주차](docs/week4_results.md) · [5주차](docs/week5_results.md) · [6주차](docs/week6_results.md) · [7주차](docs/week7_results.md) · [8주차](docs/week8_results.md)
+
+## 라이선스
+
+이 저장소의 코드는 [GNU AGPL-3.0](LICENSE)을 따릅니다. 추론에 쓰는 `ultralytics`도 AGPL-3.0입니다.
+
+- DEEPX 런타임과 모델 파일은 저장소에 없으며 각자의 조건을 따릅니다.
+- `vtest.avi`는 OpenCV 샘플 영상입니다. 저장소에 넣지 않고 데모를 처음 실행할 때 내려받습니다.

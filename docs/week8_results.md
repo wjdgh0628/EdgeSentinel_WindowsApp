@@ -128,3 +128,24 @@ Orange Pi(Python 3.10.12): 244건 실행, 243 통과, 1 skip(Playwright).
 - `tests/test_week8_recovery.py`: 10건 추가. 전체 257건 중 256 통과, 1 skip(Playwright).
 - 7주차 테스트만 따로 돌리면 추적기 속도 시험(`test_11`, 기준 5ms)이 운영 AI가 도는 Pi에서 가끔 5.2~5.5ms로 넘음. 수정 전 코드도 같아서 이번 수정과는 무관함.
 - 실제 NPU 오류를 일으키거나 운영 중인 AI를 재시작하는 시험은 하지 않음.
+
+## Day 5. 최종 점검과 v1.0.0
+
+### 1) 새 사본 점검 (2026-12-22, 커밋 `2d195b7`)
+| 환경 | 결과 |
+| --- | --- |
+| Orange Pi, 새 clone + 새 venv(Python 3.10, `requirements-dev.txt` 그대로) | 257건 실행, 256 통과, 1 skip(Playwright). `demo.py --download` 795프레임, `walkway in 4 / out 9`, `person_detected 73` |
+| Orange Pi, `DESTDIR=/tmp/es_dest scripts/install.sh --with-mosquitto --with-journald` | 유닛 7개, env 템플릿 2개(권한 600), mosquitto 2개, journald 1개 생성. 두 번째 실행은 모두 변경 없음(env는 내용 보존) |
+| Windows 11 PC, 새 clone + 새 venv(Python 3.15) | `requirements-dev.txt`는 numpy 2.2.6에서 설치 실패. `numpy 2.5.5`, `PyYAML 6.0.5`로 바꿔 설치하면 데모 대시보드가 정상이고 `Ctrl+C` 종료 코드 0. 테스트는 일부 실패 |
+| Orange Pi, 운영 폴더 | 257건 실행, 256 통과, 1 skip(Playwright). `check_config.py` OK |
+
+- PC에 Python 3.10이 없어 README의 고정 버전 설치는 Orange Pi에서만 확인함.
+- Windows의 테스트 실패 원인은 `SIGKILL`과 bash가 없는 것, 열린 임시 DB 삭제 거부, 심볼릭 링크 권한임. 코드는 바꾸지 않고 README와 `demo.md`에 테스트는 Linux에서 실행한다고 적음.
+
+### 2) 공개 저장소 점검
+- 추적 파일과 전체 커밋 이력에서 실제 비밀번호·토큰·개인 키, `.env`, `*.passwd`, DB, 영상은 나오지 않음(패턴 검색, 테스트용 가짜 값과 문서 예시만 있음).
+- 1MB가 넘는 파일은 `demo_tracking.gif`(3.07MB)뿐임.
+- `docs/images/` 10개를 열어 확인함. 카메라 화면은 모두 공개 샘플 `vtest.avi`이고 운영 카메라 영상은 없음.
+
+### 3) 라이선스
+- `LICENSE`에 gnu.org의 AGPL-3.0 원문을 그대로 추가함(GitHub 템플릿과 문구 일치 확인). README에 라이선스 절, `CHANGELOG.md` 추가.
