@@ -45,3 +45,41 @@
 두 장치의 재생 수치는 같고 회귀 테스트 값과도 일치함: `walkway in 4 / out 9`, `person_detected 73`, `plaza enter 44 / dwell 6`.
 
 PC 확인의 한계: 이 PC에는 Python 3.15와 3.9만 있어 고정 버전을 그대로 설치할 수 없었음. PC에서는 Python 3.15에 `numpy 2.5.5`, `PyYAML 6.0.5`만 바꿔 설치해 확인했고, `requirements-dev.txt` 그대로의 설치는 Orange Pi의 새 가상환경(Python 3.10)에서 확인함.
+
+## Day 3: 실기기 시연과 캡처
+
+### 1) 변경 사항
+- `scripts/demo_device.py`: `kill`·`stall`·`sensor` 장면을 실행하고 단계별 시간을 재서 표와 한 줄 JSON으로 출력. 복구 로직은 바꾸지 않음.
+  - systemd의 `MainPID`와 `heartbeat.json`의 `pid`가 같을 때만 신호를 보냄. PID가 재사용된 경우를 구분하려고 프로세스 시작 시각도 비교함.
+  - `stall`이 시간 초과·예외·`Ctrl+C`·SSH 끊김으로 끝나면 원래 프로세스에 `SIGCONT`를 보냄.
+- `tests/test_week8.py`: 8건 추가(전체 244건). 실제 신호와 systemd를 쓰지 않음.
+- `docs/demo.md`: 2부 "실기기 시연".
+- `docs/images/`: `dashboard_live.png`, `dashboard_demo.png`, `dashboard_event.png`, `demo_tracking.gif`.
+
+### 2) 실기기 장면 (Orange Pi, 2026-12-22 KST, 각 1회)
+시작 전: 커밋 `c67a53c`, `overall=ok`, 서비스 5종 `active`, `spool=0`, 이벤트 6,186건.
+
+| 장면 | 시작 | 명령 | 단계별 시간 | 판정 |
+| --- | --- | --- | --- | --- |
+| 강제 종료 | 14:38:38 | `demo_device.py kill --yes` | 새 프로세스 7.8초 → 프레임 증가 9.4초 | **합격** (`pid` 6591→30420, `instance_id` `5c40b572ef9a`→`f86cf8354f69`) |
+| 멈춤 | 14:38:48 | `demo_device.py stall --yes` | Recovery Manager 강제 종료 31.8초 → 새 프로세스 39.6초 → 프레임 증가 41.0초 | **합격** (`pid` 30420→30488, `instance_id` → `b287c48a66b9`, MQTT `kill_for_restart` 1건, `reason: loop_stalled`) |
+| 센서 알림 | 14:39:33 | `demo_device.py sensor` | 알림 3.3초 → 해제 6.5초 → 전송 완료 8.6초 | **합격** (`sensor_alert` 1건, `sensor_alert_cleared` 1건, 측정값 8건) |
+| 상위 서버 단절·복구 | - | - | - | **하지 않음** |
+
+상위 서버 장면을 하지 않은 이유: 밀린 이벤트가 3,310건이라 초당 10건으로 약 5분 31초가 걸려 장면당 5분 제한을 넘음. 이 기능의 측정 결과는 `week5_results.md` Day 5 표 3번(복구 9초, 중복 0건)을 따름. 설정 파일은 바꾸지 않음.
+
+끝난 뒤(14:39:41): `overall=ok`, 서비스 5종 `active`, `spool=0`, `git diff config/config.yaml` 비어 있음.
+
+### 3) 캡처
+| 파일 | 내용 |
+| --- | --- |
+| `dashboard_live.png` | 운영 대시보드의 상태 카드 영역만. 카메라 영상이 보이지 않도록 아래쪽은 자름 |
+| `dashboard_demo.png`, `dashboard_event.png` | Orange Pi에서 `scripts/demo.py`를 실행해 PC 브라우저로 본 화면. 브라우저 콘솔 오류는 `favicon.ico` 404뿐 |
+| `demo_tracking.gif` | vtest 주석 영상 7초, 640×480, 8fps, 3.07MB |
+
+- GIF는 계획과 달리 NPU로 다시 추론하지 않고, 저장된 DX-M1 탐지 기록(`tests/fixtures/vtest_dets_yolo26n_w3.jsonl`)으로 만듦. AI 서비스를 멈추지 않아도 되기 때문. 재생 수치는 회귀 테스트 값과 같음(`walkway in 4 / out 9`, `person_detected 73`).
+- `dashboard_live.png`의 센서 `stale`(29개 중 28개 무응답)은 지난 시험에서 남은 센서 때문임. 삭제는 승인 전이라 하지 않음.
+- 영상 출처: OpenCV 샘플 `vtest.avi`.
+
+### 4) 테스트
+Orange Pi(Python 3.10.12): 244건 실행, 243 통과, 1 skip(Playwright).

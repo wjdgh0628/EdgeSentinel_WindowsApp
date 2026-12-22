@@ -67,3 +67,57 @@ DB와 스냅샷은 임시 폴더에만 저장하고 정상 종료할 때 삭제�
 ### 영상 출처
 
 [OpenCV](https://github.com/opencv/opencv) 저장소의 샘플 영상 [`samples/data/vtest.avi`](https://github.com/opencv/opencv/blob/4.x/samples/data/vtest.avi)입니다. 이 저장소에는 포함하지 않고 필요할 때 내려받습니다.
+
+## 2부. 실기기 시연
+
+Orange Pi에서 장애를 일부러 만들고 스스로 복구되는 과정을 보여 줍니다. 모두 SSH로 할 수 있고 카메라 앞에 설 필요가 없습니다. `orangepi` 사용자로 저장소 폴더에서 실행하며, 1~3번 장면은 `sudo`가 필요 없습니다.
+
+```bash
+python3 scripts/demo_device.py kill   --yes   # 1. 강제 종료
+python3 scripts/demo_device.py stall  --yes   # 2. 멈춤
+python3 scripts/demo_device.py sensor         # 3. 센서 알림
+```
+
+| 장면 | 하는 일 | 화면에서 볼 것 | 측정한 시간 (2026-12-22, 각 1회) |
+| --- | --- | --- | --- |
+| `kill` | AI 프로세스에 `SIGKILL` | AI 엔진 카드의 인스턴스가 바뀌고 다시 `ok` | 새 프로세스 7.8초, 프레임 증가 9.4초 |
+| `stall` | AI 프로세스에 `SIGSTOP` | 약 30초 뒤 Recovery Manager가 강제 종료하고 새 인스턴스로 바뀜 | 강제 종료 31.8초, 새 프로세스 39.6초, 프레임 증가 41.0초 |
+| `sensor` | 24°C 2건 → 43°C 4건 → 24°C 2건 전송 | 이벤트 목록에 센서 알림과 알림 해제가 1건씩 | 알림 3.3초, 해제 6.5초 |
+
+- 서비스 5종이 `active`이고 AI 엔진이 `ok`일 때만 시작합니다. 아니면 아무것도 하지 않고 종료 코드 2로 끝납니다. `stall`은 Recovery Manager가 `--enable-kill`로 실행 중인지도 확인합니다.
+- `kill`과 `stall`은 `--yes`가 없으면 할 일만 출력합니다. 실행하는 동안 감시가 잠깐 끊깁니다.
+- `stall`이 시간 초과나 `Ctrl+C`로 끝나면, 멈춰 둔 프로세스가 아직 살아 있을 때 `SIGCONT`로 되돌립니다.
+- 마지막 줄은 JSON 요약이고, `--json PATH`로 저장할 수 있습니다.
+- `sensor`는 실행할 때마다 `demo-날짜-시각` 센서를 새로 만듭니다. 측정값은 보존 기간(30일) 동안 남습니다.
+
+> **재시작 제한:** Recovery Manager는 10분에 3회, systemd는 10분에 5회까지만 AI를 다시 살립니다. `kill`과 `stall`을 짧은 간격으로 되풀이하지 마세요. 제한을 넘으면 AI가 멈춘 채로 남습니다.
+
+멈춤 복구 메시지를 함께 보려면 다른 터미널에서 실행합니다.
+
+```bash
+mosquitto_sub -t edgesentinel/system/recovery -v
+```
+
+### 4. 상위 서버 단절·복구 (수동)
+
+설정을 바꾸고 `sudo`가 필요해서 스크립트에 넣지 않았습니다. 밀린 이벤트를 초당 최대 10건씩 먼저 보내므로, `show_status.py`의 `backlog`가 3,000건을 넘으면(5분 초과) 하지 않습니다. 2026-12-22에는 3,310건이라 하지 않았습니다. 측정 결과는 [week5_results.md](week5_results.md)의 Day 5 표 3번에 있습니다(중지 중 `overall: ok` 유지, 복구 후 9초에 전달, 중복 0건).
+
+1. 설정을 백업하고 시험용 브로커를 띄웁니다.
+   ```bash
+   cp config/config.yaml /tmp/config.yaml.bak
+   mosquitto -p 1884
+   ```
+2. `config/config.yaml`의 `uplink`를 `enabled: true`, `host: "127.0.0.1"`, `port: 1884`로 바꾸고 `sudo systemctl restart edgesentinel-gateway`를 실행합니다.
+3. `backlog`가 0이 되면 1884 브로커를 끄고 `python3 scripts/demo_device.py sensor`를 실행합니다. `backlog`가 늘고 `overall=ok`가 유지되는지 봅니다.
+4. 1884 브로커를 다시 띄워 밀린 이벤트가 도착하고 `event_id`가 중복되지 않는지 봅니다.
+5. **원복합니다.**
+   ```bash
+   cp /tmp/config.yaml.bak config/config.yaml
+   sudo systemctl restart edgesentinel-gateway
+   ```
+
+### 끝나고 확인할 것
+
+- [ ] `python3 scripts/show_status.py`에서 `overall=ok`, 서비스 5종 `active`, `spool=0`
+- [ ] `git diff config/config.yaml`이 비어 있음
+- [ ] 4번을 했다면 1884 브로커 종료

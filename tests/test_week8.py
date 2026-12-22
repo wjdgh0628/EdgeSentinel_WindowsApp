@@ -1,14 +1,15 @@
-"""Unit tests for the Week 8 PC dashboard demo (no NPU, camera, or network required)."""
+"""Unit tests for the Week 8 PC and device demos (no NPU, camera, network, or real signals)."""
 
 import contextlib
 import io
 import json
 import re
+import signal
 import socket
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import cv2
 import numpy as np
@@ -22,7 +23,7 @@ except ImportError:
     HAS_FASTAPI = False
 
 from ai_engine.replay import run_replay
-from scripts import demo
+from scripts import demo, demo_device
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -144,6 +145,137 @@ class TestDemo(unittest.TestCase):
             self.assertIn(f'{key}: "{label}"', table)
         self.assertNotIn("innerHTML", html)
         self.assertNotRegex(html, r"https?://(?!127\.0\.0\.1|localhost)")
+
+
+class FakeDevice:
+    """AI process, systemd and heartbeat stand-in driven by a fake clock."""
+
+    def __init__(self, recover_at=None, heartbeat_pid=100, exit_at=None):
+        self.now = 0.0
+        self.recover_at = recover_at
+        self.exit_at = recover_at if exit_at is None else exit_at
+        self.heartbeat_pid = heartbeat_pid
+        self.signals = []
+
+    def _past(self, t):
+        return t is not None and self.now >= t
+
+    def read_hb(self):
+        if self._past(self.recover_at):
+            frames = int(self.now - self.recover_at)
+            return {"pid": 200, "instance_id": "new", "phase": "running", "frames": frames}
+        return {"pid": self.heartbeat_pid, "instance_id": "old", "phase": "running", "frames": 5000}
+
+    def run(self, scene, result):
+        demo_device.run_recovery_scene(
+            scene,
+            result,
+            kill_fn=lambda pid, sig: self.signals.append((pid, sig)),
+            read_hb=self.read_hb,
+            get_pid=lambda unit: 100,
+            get_start=lambda pid: None if self._past(self.exit_at) else "start-100",
+            clock=lambda: self.now,
+            sleep=self.sleep,
+        )
+
+    def sleep(self, sec):
+        self.now += sec
+
+
+@unittest.skipUnless(hasattr(signal, "SIGKILL"), "POSIX signals required")
+class TestDemoDevice(unittest.TestCase):
+    def setUp(self):
+        for stream in (contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+            stream.__enter__()
+            self.addCleanup(stream.__exit__, None, None, None)
+
+    def test_07_pid_mismatch_sends_nothing(self):
+        dev = FakeDevice(heartbeat_pid=999)
+        with self.assertRaises(demo_device.PrecheckError):
+            dev.run("kill", {})
+        self.assertEqual(dev.signals, [])
+
+    def test_08_without_yes_sends_nothing(self):
+        with patch.object(demo_device, "device_problems") as check, patch.object(demo_device.os, "kill") as kill:
+            self.assertEqual(demo_device.main(["kill"]), 0)
+            self.assertEqual(demo_device.main(["stall"]), 0)
+        check.assert_not_called()
+        kill.assert_not_called()
+
+    def test_09_precheck_failure_exits_2(self):
+        with patch.object(demo_device, "run_recovery_scene") as run, patch.object(
+            demo_device, "device_problems", return_value=["edgesentinel-gateway: failed"]
+        ):
+            self.assertEqual(demo_device.main(["kill", "--yes"]), 2)
+        with patch.object(demo_device, "run_recovery_scene") as run_stall, patch.object(
+            demo_device, "device_problems", return_value=[]
+        ), patch.object(demo_device, "recovery_kill_enabled", return_value=False):
+            self.assertEqual(demo_device.main(["stall", "--yes"]), 2)
+        run.assert_not_called()
+        run_stall.assert_not_called()
+
+    def test_10_stall_timeout_resumes_once(self):
+        dev = FakeDevice()
+        result = {}
+        with self.assertRaises(demo_device.SceneError):
+            dev.run("stall", result)
+        self.assertEqual(dev.signals, [(100, signal.SIGSTOP), (100, signal.SIGCONT)])
+        self.assertTrue(result["sigcont_sent"])
+        self.assertGreaterEqual(dev.now, 150.0)
+
+    def test_11_stall_interrupt_resumes(self):
+        dev = FakeDevice()
+
+        def interrupt(sec):
+            raise KeyboardInterrupt
+
+        dev.sleep = interrupt
+        with self.assertRaises(KeyboardInterrupt):
+            dev.run("stall", {})
+        self.assertEqual(dev.signals, [(100, signal.SIGSTOP), (100, signal.SIGCONT)])
+
+    def test_12_no_resume_after_replacement(self):
+        dev = FakeDevice(exit_at=33.0)  # old process gone, but the new one never comes up
+        with self.assertRaises(demo_device.SceneError):
+            dev.run("stall", {})
+        self.assertEqual(dev.signals, [(100, signal.SIGSTOP)])
+
+    def test_13_step_times(self):
+        dev = FakeDevice(recover_at=41.0, exit_at=33.0)
+        result = {}
+        dev.run("stall", result)
+        self.assertEqual(dev.signals, [(100, signal.SIGSTOP)])
+        self.assertEqual(list(result["steps"]), ["signal_sent", "old_exited", "new_instance", "frames_increasing"])
+        for key, expected in {"signal_sent": 0.0, "old_exited": 33.0, "new_instance": 41.0, "frames_increasing": 42.0}.items():
+            self.assertAlmostEqual(result["steps"][key], expected, delta=0.3)
+        self.assertEqual(result["after"], {"pid": 200, "instance_id": "new"})
+
+    def _sensor(self, alerts):
+        dev = FakeDevice()
+        sim = MagicMock()
+        sim.poll.side_effect = lambda: 0 if dev.now >= 7 else None
+        result = {}
+
+        def count(sensor_id):
+            self.assertRegex(sensor_id, r"^demo-[0-9-]{1,27}$")
+            out = {}
+            if dev.now >= 2:
+                out["sensor_alert"] = alerts
+            if dev.now >= 6:
+                out["sensor_alert_cleared"] = 1
+            return out
+
+        demo_device.run_sensor_scene(
+            result, start_sim=lambda sid: sim, count_events=count, clock=lambda: dev.now, sleep=dev.sleep
+        )
+        return result
+
+    def test_14_sensor_scene(self):
+        steps = self._sensor(alerts=1)["steps"]
+        self.assertAlmostEqual(steps["sensor_alert"], 2.0, delta=0.3)
+        self.assertAlmostEqual(steps["sensor_alert_cleared"], 6.0, delta=0.3)
+        with self.assertRaises(demo_device.SceneError):
+            self._sensor(alerts=2)
 
 
 if __name__ == "__main__":
