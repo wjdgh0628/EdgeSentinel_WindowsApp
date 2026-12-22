@@ -46,7 +46,7 @@ EdgeSentinel/
 ├── deploy/                # 서비스 5종 + backup.{service,timer}, mosquitto/, journald/
 ├── config/config.yaml     # 단일 설정 파일
 ├── scripts/               # install.sh, check_config.py, backup_db.py, sensor_user.sh, sim_sensor.py, show_status.py 등
-├── tests/                 # 단위·통합 테스트(230개) + 실기기 통합 테스트(2개)
+├── tests/                 # 단위·통합 테스트(236개) + 실기기 통합 테스트(2개)
 ├── docs/                  # operations.md, security.md, api.md, mqtt_topics.md, model_card.md, week2~7_results.md
 └── requirements.txt
 ```
@@ -110,7 +110,7 @@ ssh -L 8000:127.0.0.1:8000 orangepi@<ORANGEPI_IP>
 ## 4. 테스트 실행
 
 ```bash
-# 단위·통합 테스트 (Mock 기반 — 230건: 229 통과, 1 건너뜀)
+# 단위·통합 테스트 (Mock 기반 — 236건: 235 통과, 1 건너뜀)
 python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week*.py -v
 
 # 실기기 통합 테스트 (서비스 중지 상태에서 실행)
@@ -121,6 +121,7 @@ python3 -m unittest tests/test_hardware_integration.py -v
 
 ## 5. 상세 문서
 
+- PC 데모 (NPU·카메라 없이 실행): [docs/demo.md](docs/demo.md)
 - 설치·백업·운영 가이드: [docs/operations.md](docs/operations.md)
 - 네트워크 및 LAN 센서 보안: [docs/security.md](docs/security.md)
 - Read-Only REST API 명세: [docs/api.md](docs/api.md)
