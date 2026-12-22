@@ -1,4 +1,4 @@
-"""Unit tests for the Week 8 PC and device demos (no NPU, camera, network, or real signals)."""
+"""Unit tests for the Week 8 demos and documentation (no NPU, camera, network, or real signals)."""
 
 import contextlib
 import io
@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from urllib.parse import unquote
 
 import cv2
 import numpy as np
@@ -276,6 +277,35 @@ class TestDemoDevice(unittest.TestCase):
         self.assertAlmostEqual(steps["sensor_alert_cleared"], 6.0, delta=0.3)
         with self.assertRaises(demo_device.SceneError):
             self._sensor(alerts=2)
+
+
+class TestDocs(unittest.TestCase):
+    def test_15_relative_links_exist(self):
+        broken, checked = [], 0
+        for doc in [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]:
+            text = re.sub(r"```.*?```|`[^`\n]*`", "", doc.read_text(encoding="utf-8"), flags=re.S)
+            for target in re.findall(r"\]\(<?([^)\s>]+)", text):
+                if re.match(r"[a-z][a-z0-9+.-]*:|#", target, re.I):
+                    continue
+                checked += 1
+                if not (doc.parent / unquote(target.split("#")[0])).exists():
+                    broken.append(f"{doc.name}: {target}")
+        self.assertGreater(checked, 0)
+        self.assertEqual(broken, [])
+
+    def test_16_api_routes_documented(self):
+        source = (ROOT / "backend" / "app.py").read_text(encoding="utf-8")
+        routes = re.findall(r"@app\.\w+\(\s*[\"'](/api/[^\"']*)", source)
+        self.assertGreater(len(routes), 0)
+        table = re.findall(r"^\| GET \| `([^`]+)`", (ROOT / "docs" / "api.md").read_text(encoding="utf-8"), re.M)
+        self.assertEqual(sorted(set(routes) - set(table)), [])
+
+    def test_17_analytics_example_matches_config(self):
+        doc = (ROOT / "docs" / "analytics.md").read_text(encoding="utf-8")
+        blocks = [yaml.safe_load(b) for b in re.findall(r"```yaml\n(.*?)```", doc, re.S)]
+        trackers = [b["analytics"]["tracker"] for b in blocks if "analytics" in b]
+        config = yaml.safe_load((ROOT / "config" / "config.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(trackers, [config["analytics"]["tracker"]])
 
 
 if __name__ == "__main__":

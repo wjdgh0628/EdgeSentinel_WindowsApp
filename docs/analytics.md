@@ -40,7 +40,7 @@ analytics:
     iou_threshold: 0.3
     max_center_dist_ratio: 0.5
     min_hits: 3
-    max_missed_sec: 1.0
+    max_missed_sec: 2.0
   zone_min_frames: 3
   zone_exit_grace_sec: 2.0
   zones:
@@ -68,15 +68,9 @@ python3 scripts/zone_preview.py --camera --out data/zone_preview.jpg
 sudo systemctl start edgesentinel-ai
 ```
 
-## 6. 알려진 한계
+## 6. 가상 라인 통과 감지 (`analytics/lines.py`)
 
-- **가림(Occlusion):** 1초(`max_missed_sec`) 넘게 완전히 가려졌다 나타나면 새 `track_id`가 부여되어 `person_detected`/`zone_enter`가 다시 1건 생길 수 있습니다.
-- **원근 효과:** 카메라에서 먼 영역은 화면상 픽셀 높이가 작으므로, 먼 곳의 구역 다각형은 실제 바닥 면적에 맞춰 더 작고 위쪽에 배치해야 합니다.
-- **초근접 촬영 및 발 가림:** 발이 화면 밖으로 잘려 박스 아래쪽(`y2`)이 프레임 하단 끝에 붙거나 책상 등에 가려지면 하단 중심점이 실제 발 위치가 아닙니다. 구역과 라인은 반드시 **사람 발이 보이는 바닥 영역**에 그려야 하며, 전신(머리~발)이 프레임 안에 들어오는 거리(3m 이상)에 카메라를 설치하는 것이 좋습니다.
-
-## 7. 가상 라인 통과 감지 (`analytics/lines.py`)
-
-### 7.1 방향 정의 및 히스테리시스 띠 (`in_point` + `line_hysteresis`)
+### 방향 정의 및 히스테리시스 띠 (`in_point` + `line_hysteresis`)
 선분 양 끝(`p1`, `p2`)과 `"in"` 쪽의 임의의 한 점(`in_point`)으로 방향을 정의하고, 라인 양옆에 프레임 대각선 대비 `analytics.line_hysteresis`(기본 `0.02`, 1280×720 기준 약 29px) 폭의 히스테리시스 띠를 둡니다:
 
 ```text
@@ -96,19 +90,18 @@ sudo systemctl start edgesentinel-ai
 - **재무장 시간 (`line_rearm_sec`, 기본 `2.0`초):** 히스테리시스를 통과한 뒤 같은 트랙·같은 라인의 `2.0`초 내 재통과는 무시하되, 확정 쪽(`side`)은 항상 갱신해 방향이 꼬이지 않게 유지합니다.
 - **가림 점프 방지 (`line_max_gap_sec`, 기본 `0.5`초):** 직전 프레임과의 시각 차이가 `0.5`초를 넘으면 통과로 세지 않고 현재 위치 기준으로 `side`/`side_point`를 재설정합니다.
 - **스냅샷 (`line_snapshots`, 기본 `false`):** 통과 건수가 많을 수 있어 기본은 `snapshot_path: null`로 저장합니다.
-- **추가 한계:** 가림(`> line_max_gap_sec`) 도중에 라인을 넘으면 통과로 세지 않습니다. 또한 사람 박스가 화면 대부분을 차지하는 근접 화각에서는 하단 중심점이 거의 움직이지 않아 통과를 셀 수 없습니다.
 
-## 8. 실시간 분석 상태 (`/dev/shm/edgesentinel/analytics.json`)
+## 7. 실시간 분석 상태 (`/dev/shm/edgesentinel/analytics.json`)
 
 - AI 엔진이 `analytics.status_interval_sec`(기본 `1.0`초)마다 원자적으로(`tmp` + `os.replace`) 기록합니다.
 - 주요 필드: `updated_at`, `instance_id`, `mode`, `fps`(최근 구간), `infer_ms_avg`, `analytics_ms_avg`, `tracks`(클래스별 확정 트랙 수), `zones.{id}.occupancy`(현재 `inside` 트랙 수, 가림 중 포함), `lines.{id}.{in, out}`(프로세스 시작 이후 누적), `since`.
 - **누적 카운트 vs DB 집계 차이:** `analytics.json`의 `lines`는 `ai_engine` 프로세스 시작(`since`) 이후 메모리 누적값이라 재시작 시 `0`으로 초기화됩니다. 하루·기간 단위 통계는 SQLite `events` 테이블의 `line_counts()`/`line_counts_by_bucket()` 집계 결과를 사용하세요.
 
-## 원격 시험 방법
+## 8. 원격 시험 방법
 
 Orange Pi 앞에 직접 있지 않아도 원격(PC/SSH)에서 화각을 확인하고, 녹화 영상으로 추적·구역·라인 설정을 반복 검증할 수 있습니다.
 
-### 1) 실시간 미리보기로 화각 확인
+### 8.1 실시간 미리보기로 화각 확인
 AI 엔진은 `analytics.preview.interval_sec`(기본 2.0초)마다 구역·라인(히스테리시스 띠 포함)·확정 트랙 박스·하단 중심점·시각/FPS를 그린 640px JPEG를 `/dev/shm/edgesentinel/preview.jpg`에 원자적으로 저장합니다.
 
 ```bash
@@ -121,7 +114,7 @@ scp orangepi@<Pi_IP>:/dev/shm/edgesentinel/preview.jpg .
 
 미리보기에서 구역 다각형과 라인 위치(`IN` 표시 및 히스테리시스 띠)를 보면서 `config/config.yaml`의 정규화 좌표(`0.0~1.0`)를 조정합니다.
 
-### 2) 테스트 영상 녹화 또는 업로드
+### 8.2 테스트 영상 녹화 또는 업로드
 NPU와 카메라 충돌을 피하기 위해 먼저 운영 AI 서비스를 중지합니다.
 
 ```bash
@@ -133,7 +126,7 @@ python3 scripts/record_clip.py --seconds 20 --out data/clips/test_walk.mp4
 
 > **프라이버시 주의**: `data/clips/`는 `.gitignore`에 포함되어 있으나, 사람 얼굴이 담긴 테스트 영상은 시험이 끝난 뒤 즉시 삭제하세요.
 
-### 3) 녹화 영상 재생 시험 (`--source`)
+### 8.3 녹화 영상 재생 시험 (`--source`)
 재생 모드는 운영 DB(`data/edgesentinel.db`), 운영 스냅샷(`data/events`), MQTT, `/dev/shm/edgesentinel/`을 일절 건드리지 않고 `--out-dir` 내부에만 결과를 기록합니다. 시간 기준은 벽시계가 아닌 **영상 시각(`frame_idx / video_fps`)**이므로 최대 속도로 재생해도 체류 시간(`dwell_sec`)과 라인 `rearm_sec`가 실제 시간과 동일하게 동작합니다.
 
 ```bash
@@ -155,7 +148,7 @@ sudo systemctl start edgesentinel-ai
 - `annotated.mp4`: 주석이 그려진 결과 영상(가로 960px, `--save-video` 지정 시)
 - `replay.db`, `snapshots/`, `analytics.json`, `preview.jpg`
 
-### 4) 기대값 파일로 자동 판정 (`scripts/replay_check.py`)
+### 8.4 기대값 파일로 자동 판정 (`scripts/replay_check.py`)
 PC로 `annotated.mp4`를 가져와 실제 통과/체류 횟수를 확인한 뒤 기대값 YAML을 작성합니다.
 
 ```yaml
@@ -174,20 +167,7 @@ python3 scripts/replay_check.py --summary /tmp/replay1/summary.json --expect cli
 
 정수는 정확 일치, `{min, max}`는 범위 판정이며 하나라도 불일치하면 종료 코드 `1`을 반환합니다. 설정을 바꿀 때마다 같은 영상으로 재생 후 재검증할 수 있습니다.
 
-## 대시보드에서 보는 법
-
-대시보드(`http://<Pi_IP>:8000`) 상단 분석 영역에서 실시간 상태와 누적 추이를 한눈에 확인할 수 있습니다.
-
-- **실시간 분석 카드**: 5초마다 `/api/analytics/live`를 조회해 `fps`, `infer_ms_avg`, 현재 `person`/`car` 수, 구역별 인원, 시작 이후 라인 `들어감`/`나감` 누적치를 표시합니다. `stale`이면 회색("분석 상태 오래됨"), 파일이 없으면 "분석 정보 없음(filter 모드이거나 AI 엔진 중지)"을 안내합니다.
-- **구역·라인 미리보기 카드**: 5초마다 Bearer 토큰 헤더와 함께 `/api/analytics/preview`를 받아 `blob` object URL로 표시합니다(이전 URL은 `revokeObjectURL`로 해제). `X-Preview-Age-Sec`가 `status_stale_sec`을 넘거나 404면 "미리보기 없음/오래됨"을 표시하며, 하단에 `/api/analytics/config`의 구역·라인 목록이 함께 표시됩니다.
-- **라인 통과 추이 카드**: 최근 24시간 `/api/analytics/lines?bucket=hour` 데이터를 `<canvas>` 막대 차트(3시간 눈금, 0은 빈 칸)로 그립니다. 막대에 마우스를 올리면 캔버스 하단에 `"14시 in 5 / out 3"` 형식으로 수치가 표시되며, 라인이 여러 개면 드롭다운으로 전환할 수 있습니다.
-- **이벤트 목록 & 상세 모달**: 유형 필터에 `구역 진입`/`구역 체류`/`구역 이탈`/`라인 통과` 한글 이름이 표시되고, 목록 행에는 구역·라인 이름과 방향(`들어감`/`나감`)이 함께 나옵니다. 행을 클릭하면 상세 모달에서 `트랙 ID`, 구역/라인 이름, 통과 방향, 체류 시간(초)을 확인할 수 있습니다.
-- **재생 시험 DB 보기**: 운영 백엔드를 건드리지 않고 임시 설정 파일(`storage.db_path`, `backend.port`만 변경)로 `python3 backend/main.py --config /tmp/replay_be_cfg.yaml`을 실행하면 재생 결과를 대시보드로 확인할 수 있습니다.
-
-### FramePipeline 공통 구조
-운영 실행(`ai_engine/main.py`)과 녹화 영상 재생(`ai_engine/replay.py`)은 모두 `ai_engine/pipeline.py`의 `FramePipeline` 클래스를 공유합니다. 추적 → 카메라 이벤트 → 임계 통과 트랙 → 구역 → 라인 → 스냅샷(라인 제외) → DB 저장/스풀 → MQTT 발행과 `analytics.json`/미리보기 렌더링이 한 곳에서 실행되므로, 재생 시험 결과가 운영 경로와 동일한 로직을 검증합니다. 재생 모드에서는 `clock`에 영상 시각을 주입해 `filter` 모드의 쿨다운까지 영상 시간 기준으로 동작합니다.
-
-### 공개 보행 영상(`vtest.avi`) 재현 시험
+### 8.5 공개 보행 영상(`vtest.avi`) 재현 시험
 사람이 전신으로 걸어다니는 OpenCV 샘플 영상(`vtest.avi`, 768×576, 10fps, 795프레임 = 79.5초)으로 구역·라인을 반복 검증할 수 있습니다.
 
 ```bash
@@ -200,10 +180,36 @@ python3 scripts/replay_check.py --summary /tmp/vtest/summary.json --expect confi
 rm -rf /tmp/vtest
 ```
 
-## 한계 및 개선 과제
+`replay_check.py`는 현재 종료 코드 1(FAIL)로 끝나는 것이 알려진 결과입니다. 라인 통과는 눈으로 센 범위 안이지만 사람 수와 구역 건수가 범위를 넘습니다(10절). `config/replay_vtest.yaml`의 추적 설정은 이 영상에 맞춘 값(`max_missed_sec: 3.0`, `max_center_dist_ratio: 1.0`)이라 운영 설정과 다릅니다.
 
-- **원거리 소형 객체 탐지 끊김과 ID 분할**: DX-M1 INT8 양자화 모델은 화면에서 작은 사람(높이 약 80px 이하)의 탐지가 프레임 간 자주 끊기며, 이로 인해 같은 보행자가 여러 트랙 ID로 분할될 수 있습니다. `analytics.tracker.max_missed_sec`와 `max_center_dist_ratio` 조정으로 상당 부분 완화할 수 있으나(`vtest.avi` 기준 `person_detected` 123 → 73건, 약 41% 감소), 완전히 없애려면 모델·입력 해상도 쪽 개선이 필요합니다(8주차 이후 과제).
-- **오프라인 추적 튜닝**: `ai_engine/main.py --source ... --dump-detections <path.jsonl>`로 NPU 탐지 결과를 한 번만 저장해 두면, `scripts/tune_tracker.py --dets <path.jsonl> --config <yaml> --grid`로 NPU·DB·스냅샷 없이 수 초 만에 파라미터 조합을 비교할 수 있습니다.
-- **재시작 시 ID 초기화**: 추적기·구역·라인 상태는 메모리에만 유지되므로 AI 엔진이 재시작되면 기존 트랙 ID가 초기화됩니다. 구역 안에 사람이 서 있는 상태에서 재시작하면 `person_detected` 1건과 `zone_enter` 1건이 다시 생성되는 것이 정상 동작이며, 시작 이후 누적 라인 카운트(`analytics.json`)도 0부터 다시 시작합니다(DB 이력은 유지).
-- **가림·원근·혼잡 ID 전환**: 단순 IoU + 중심 거리 기반 추적기이므로 장시간 가림, 원근에 따른 박스 크기 급변, 여러 사람이 가까이 엇갈리는 혼잡 구간에서는 ID가 전환될 수 있습니다.
-- **차량 클래스 미시험**: `bicycle`/`car` 등 차량 클래스는 단위 테스트와 설정 지원만 검증되었으며, 실외 차량 주행 영상에 대한 실기기 검증은 아직 수행하지 않았습니다.
+### 8.6 추적 설정을 빠르게 비교하기
+NPU 탐지 결과를 한 번 저장해 두면 NPU·DB·스냅샷 없이 설정만 바꿔 가며 비교할 수 있습니다. 저장소에 `vtest.avi`의 탐지 기록이 들어 있습니다.
+
+```bash
+python3 scripts/tune_tracker.py --dets tests/fixtures/vtest_dets_yolo26n_w3.jsonl --config config/replay_vtest.yaml --grid
+```
+
+다른 영상의 기록은 8.3절 명령에 `--dump-detections <경로.jsonl>`을 붙여 만듭니다.
+
+### 8.7 운영과 재생이 같은 코드를 쓰는 구조
+운영 실행(`ai_engine/main.py`)과 녹화 영상 재생(`ai_engine/replay.py`)은 모두 `ai_engine/pipeline.py`의 `FramePipeline` 클래스를 공유합니다. 추적 → 카메라 이벤트 → 임계 통과 트랙 → 구역 → 라인 → 스냅샷(라인 제외) → DB 저장/스풀 → MQTT 발행과 `analytics.json`/미리보기 렌더링이 한 곳에서 실행되므로, 재생 시험 결과가 운영 경로와 동일한 로직을 검증합니다. 재생 모드에서는 `clock`에 영상 시각을 주입해 `filter` 모드의 쿨다운까지 영상 시간 기준으로 동작합니다.
+
+## 9. 대시보드에서 보는 법
+
+대시보드(`http://<Pi_IP>:8000`) 상단 분석 영역에서 실시간 상태와 누적 추이를 한눈에 확인할 수 있습니다.
+
+- **실시간 분석 카드**: 5초마다 `/api/analytics/live`를 조회해 `fps`, `infer_ms_avg`, 현재 `person`/`car` 수, 구역별 인원, 시작 이후 라인 `들어감`/`나감` 누적치를 표시합니다. `stale`이면 회색("분석 상태 오래됨"), 파일이 없으면 "분석 정보 없음(filter 모드이거나 AI 엔진 중지)"을 안내합니다.
+- **구역·라인 미리보기 카드**: 5초마다 Bearer 토큰 헤더와 함께 `/api/analytics/preview`를 받아 `blob` object URL로 표시합니다(이전 URL은 `revokeObjectURL`로 해제). `X-Preview-Age-Sec`가 `status_stale_sec`을 넘거나 404면 "미리보기 없음/오래됨"을 표시하며, 하단에 `/api/analytics/config`의 구역·라인 목록이 함께 표시됩니다.
+- **라인 통과 추이 카드**: 최근 24시간 `/api/analytics/lines?bucket=hour` 데이터를 `<canvas>` 막대 차트(3시간 눈금, 0은 빈 칸)로 그립니다. 막대에 마우스를 올리면 캔버스 하단에 `"14시 in 5 / out 3"` 형식으로 수치가 표시되며, 라인이 여러 개면 드롭다운으로 전환할 수 있습니다.
+- **이벤트 목록 & 상세 모달**: 유형 필터에 `구역 진입`/`구역 체류`/`구역 이탈`/`라인 통과` 한글 이름이 표시되고, 목록 행에는 구역·라인 이름과 방향(`들어감`/`나감`)이 함께 나옵니다. 행을 클릭하면 상세 모달에서 `트랙 ID`, 구역/라인 이름, 통과 방향, 체류 시간(초)을 확인할 수 있습니다.
+- **재생 결과 보기**: `python3 scripts/demo.py`를 사용합니다. 기록된 탐지와 영상을 재생하면서 8010 포트에 별도 대시보드를 띄우고, `--video`·`--dets`·`--config`로 다른 영상과 설정을 지정할 수 있습니다([demo.md](demo.md) 1부). `backend/main.py --config`에 재생 DB 경로만 바꾼 설정을 주는 방법도 되지만, 스냅샷을 저장소 폴더 기준으로 찾기 때문에 **이벤트 상세 창에 스냅샷이 보이지 않습니다.**
+
+## 10. 한계
+
+- **멀리 있는 작은 사람의 중복 집계:** 화면에서 높이 약 80px 이하인 사람은 INT8 모델의 탐지가 자주 끊겨 같은 보행자가 여러 트랙으로 나뉩니다. `vtest.avi`에서 추적 설정을 조정해 `person_detected`를 123건에서 73건으로 줄였지만 눈으로 센 35~45명보다 많고, 구역 진입도 44건으로 28~36건을 넘습니다([week7_results.md](week7_results.md)). 완전히 없애려면 모델이나 입력 해상도를 개선해야 합니다.
+- **가림:** 2초(`max_missed_sec`) 넘게 가려졌다 나타나면 새 `track_id`가 붙어 `person_detected`와 `zone_enter`가 다시 생길 수 있습니다. 0.5초(`line_max_gap_sec`) 넘게 가려진 사이에 라인을 넘으면 통과로 세지 않습니다.
+- **혼잡·원근:** IoU와 중심 거리만 사용하므로 여러 사람이 가까이 엇갈리거나 박스 크기가 급히 변하면 번호가 바뀌거나 두 사람이 한 트랙으로 이어질 수 있습니다.
+- **발이 보이지 않는 화각:** 발이 화면 밖으로 잘리거나 책상에 가려지면 하단 중심점이 실제 발 위치가 아닙니다. 박스가 화면 대부분을 차지하는 근접 화각에서는 기준점이 거의 움직이지 않아 라인 통과를 셀 수 없습니다. 구역과 라인은 발이 보이는 바닥에 그리고, 전신이 들어오는 거리(3m 이상)에 카메라를 두세요.
+- **먼 구역의 크기:** 먼 곳은 화면에서 작게 보이므로 구역 다각형을 실제 바닥 면적에 맞춰 더 작게, 위쪽에 그려야 합니다.
+- **재시작 시 초기화:** 추적·구역·라인 상태는 메모리에만 있습니다. 구역 안에 사람이 있을 때 AI 엔진이 재시작하면 `person_detected`와 `zone_enter`가 1건씩 다시 생기고 `analytics.json`의 누적 라인 수는 0부터 시작합니다. DB 이력은 유지됩니다.
+- **차량 미검증:** `bicycle`과 `car`는 단위 테스트와 설정만 확인했고 실외 차량 영상으로 시험하지 않았습니다.

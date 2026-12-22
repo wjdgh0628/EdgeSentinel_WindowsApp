@@ -31,14 +31,21 @@
 | GET | `/static/*` | 대시보드 정적 파일 서빙 | LAN 토큰 모드에서도 인증 불필요 |
 | GET | `/api/health` | 백엔드 생존 및 읽기 전용 DB 연결 여부 | DB 없어도 `200` (`db: "unavailable"`) |
 | GET | `/api/status` | 통합 시스템 상태 JSON (`system_status.json` 우선, stale 시 원본 합산) | MQTT 브로커 장애 시에도 동작 |
-| GET | `/api/events` | 이벤트 목록 (커서 페이지네이션 + 필터 + 기간) | `limit`(1~200, 기본 50), `event_type`, `class_name`, `source`(`camera`/`sensor`), `before`, `from`/`to`(지정 시 최대 31일) |
+| GET | `/api/events` | 이벤트 목록 (커서 페이지네이션 + 필터 + 기간) | `limit`(1~200, 기본 50), `event_type`, `class_name`, `source`(`camera`/`sensor`), `zone_id`, `line_id`, `track_id`, `before`, `from`/`to`(지정 시 최대 31일) |
 | GET | `/api/events/types` | 기간 내 유형·클래스·출처별 이벤트 건수 집계 | `from`/`to` (기본 최근 24시간, 최대 31일) |
 | GET | `/api/events/{event_id}` | 단건 이벤트 상세 (`details`, `snapshot_available`, `published`, `uplinked` 포함) | 없으면 `404` |
 | GET | `/api/events/{event_id}/snapshot` | 이벤트 스냅샷 JPEG (`image/jpeg`) | 경로 탈출 차단; 없거나 삭제됨 `404` |
 | GET | `/api/sensors` | 센서별 최신 측정값(`MAX(measured_at)`) + `sensors.json` `stale`/`last_seen` + `alert_state` | `sensors.json` 미존재 시 `stale: null`, 옛 DB면 `alert_state: null` |
 | GET | `/api/sensors/{sensor_id}/readings` | 센서 측정값 시계열 (시간 오름차순) | `from`/`to`(기본 1시간, 최대 7일), `limit`(1~5000, 기본 1000), `truncated` 반환 |
 | GET | `/api/sensors/{sensor_id}/summary` | 차트용 구간 집계(`min`/`max`/`avg`/`count`) | `bucket`(`1m`/`5m`/`1h`), `from`/`to`(기본 1시간, 최대 7일), 버킷 1,500개·행 50,000건 초과 시 `400` |
-| GET | `/api/stats` | 특정 날짜(KST) 일일 요약 통계 (`sensor_alerts`, `sensor_alerts_cleared`, 72시간 기준 `uplink_backlog`·`uplink_expired` 분리) | `date=YYYY-MM-DD` (기본 오늘) |
+| GET | `/api/stats` | 특정 날짜(KST) 일일 요약 통계 (`sensor_alerts`, `sensor_alerts_cleared`, 구역·라인 건수, 72시간 기준 `uplink_backlog`·`uplink_expired` 분리) | `date=YYYY-MM-DD` (기본 오늘) |
+| GET | `/api/analytics/live` | 실시간 추적·구역·라인 상태 (`analytics.json`) | 파일이 없으면 `200` + `{"available": false}` |
+| GET | `/api/analytics/config` | 현재 설정의 이벤트 모드, 구역, 라인 | - |
+| GET | `/api/analytics/lines` | 라인 통과 집계 | `from`/`to`(기본 24시간, 최대 31일), `bucket`(`hour`/`day`, `hour`는 최대 7일), `line_id` |
+| GET | `/api/analytics/zones` | 구역별 진입·체류·이탈 집계 | `from`/`to`(기본 24시간, 최대 31일), `zone_id` |
+| GET | `/api/analytics/preview` | 구역·라인·트랙을 그린 최근 화면 JPEG | 없으면 `404` |
+
+분석 API의 응답 예시는 7절에 있습니다.
 
 ## 4. 예시 요청 및 응답 (`curl`)
 
@@ -70,7 +77,7 @@ curl -s -H 'Authorization: Bearer <YOUR_16+_CHAR_TOKEN>' http://<ORANGEPI_IP>:80
 | --- | --- |
 | `400` | 잘못된 `before` 커서, 잘못된 `from`/`to`/`date`, 기간 초과, `sensor_id` 형식 위반, 버킷/행 상한 초과 |
 | `401` | LAN 개방 모드에서 Bearer 토큰 누락 또는 불일치 |
-| `404` | 존재하지 않는 `event_id` 또는 스냅샷 파일 없음/보존 삭제됨/경로 거부 |
+| `404` | 존재하지 않는 `event_id` 또는 스냅샷 파일 없음/보존 삭제됨/경로 거부, 미리보기 이미지 없음 |
 | `422` | FastAPI 쿼리 타입·범위 검증 실패 (`limit` 범위 밖, 허용되지 않은 `source` 등) |
 | `500` | 예기치 않은 내부 오류 (`{"error": "internal"}`, 상세는 서버 로그에만 기록) |
 | `503` | SQLite DB 파일 미존재 또는 읽기 전용 열기 실패 (`{"error": "database_unavailable"}`) |
@@ -86,7 +93,7 @@ curl -s -H 'Authorization: Bearer <YOUR_16+_CHAR_TOKEN>' http://<ORANGEPI_IP>:80
 | 날짜별 이벤트 통계 | `SEARCH events USING INDEX idx_events_captured (captured_at>? AND captured_at<?)` |
 | 날짜별 센서 리딩 건수 | `SEARCH sensor_readings USING COVERING INDEX idx_sensor_measured (measured_at>? AND measured_at<?)` |
 
-## 7주차 분석 API (추적·구역·라인)
+## 7. 분석 API (추적·구역·라인)
 
 모든 분석 엔드포인트는 기존 읽기 전용 원칙(`connect_ro`)과 LAN 모드 Bearer 인증을 그대로 따릅니다.
 
@@ -150,6 +157,18 @@ curl -s -H 'Authorization: Bearer <YOUR_16+_CHAR_TOKEN>' http://<ORANGEPI_IP>:80
 }
 ```
 
-### `/api/events` 추가 필터 & `/api/stats` 추가 필드
-- `GET /api/events`: `zone_id`(문자열, 최대 32자), `line_id`(문자열, 최대 32자), `track_id`(양의 정수) 쿼리 파라미터 추가. `json_extract(details_json, ...)` 조건으로 필터링하며 기존 커서 페이지네이션(`before`)과 동일하게 동작합니다.
-- `GET /api/stats`: `zone_enter`, `zone_dwell`, `zone_exit`, `line_cross`, `line_in`, `line_out` 필드 추가.
+### `GET /api/analytics/preview`
+AI 엔진이 `analytics.preview.interval_sec`(기본 2초)마다 `/dev/shm/edgesentinel/preview.jpg`에 쓰는 화면을 그대로 반환합니다.
+
+- 성공: `200`, `Content-Type: image/jpeg`
+- `Cache-Control: no-store`: 브라우저와 중간 서버가 저장하지 않게 함
+- `X-Preview-Age-Sec`: 이미지가 만들어진 뒤 지난 시간(초, 소수 1자리). AI 엔진이 멈추면 오래된 이미지가 그대로 나오므로 이 값으로 판단합니다.
+- 이미지가 없으면(미리보기 꺼짐, AI 엔진이 아직 쓰지 않음) `404`
+
+```bash
+curl -s -D - -o preview.jpg http://127.0.0.1:8000/api/analytics/preview
+```
+
+### 이벤트 필터와 통계의 분석 필드
+- `GET /api/events`: `zone_id`(문자열, 최대 32자), `line_id`(문자열, 최대 32자), `track_id`(양의 정수)로 거를 수 있습니다. `json_extract(details_json, ...)` 조건으로 필터링하며 기존 커서 페이지네이션(`before`)과 동일하게 동작합니다.
+- `GET /api/stats`: `zone_enter`, `zone_dwell`, `zone_exit`, `line_cross`, `line_in`, `line_out` 필드를 포함합니다.

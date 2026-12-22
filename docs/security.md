@@ -46,7 +46,7 @@ scripts/sensor_user.sh validate env-lan-01
 계정 변경 후 `systemctl reload mosquitto`를 자동 시도합니다. 최초 리스너 추가 시에만 `sudo systemctl restart mosquitto`를 수동으로 실행하세요(로컬 서비스는 몇 초 내 자동 재접속).
 
 ### 3.3 센서 펌웨어 / 클라이언트 설정 예시
-- **Host:** `<ORANGEPI_LAN_IP>` (예: `10.1.204.165`)
+- **Host:** `<ORANGEPI_LAN_IP>`
 - **Port:** `1885`
 - **Username:** `env-lan-01` (반드시 `sensor_id`와 동일)
 - **Password:** `sensor_user.sh add`에서 설정한 비밀번호
@@ -67,7 +67,7 @@ scripts/sensor_user.sh validate env-lan-01
 ### 3.4 시뮬레이터로 동작 확인
 ```bash
 export EDGESENTINEL_SENSOR_PASSWORD='<비밀번호>'
-python3 scripts/sim_sensor.py --host 10.1.204.165 --port 1885 --username env-lan-01 --count 3
+python3 scripts/sim_sensor.py --host '<ORANGEPI_LAN_IP>' --port 1885 --username env-lan-01 --count 3
 ```
 비밀번호는 CLI 인자가 아니라 환경변수(`--password-env`, 기본 `EDGESENTINEL_SENSOR_PASSWORD`)로만 전달합니다.
 
@@ -89,13 +89,32 @@ sudo ufw allow from 192.168.0.0/24 to any port 1885 proto tcp
 sudo ufw allow from 192.168.0.0/24 to any port 8000 proto tcp
 ```
 
-## 6. 한계 및 다음 단계
+## 6. 백엔드 LAN 개방과 토큰
 
-- 현재 `1885` 리스너는 평문 TCP 위에서 비밀번호 인증을 수행하므로, 같은 LAN 구간에서 패킷 스니핑에 노출될 수 있습니다.
-- 신뢰할 수 없는 네트워크나 보안 요구가 높은 현장에서는 사설 CA 인증서를 발급해 TLS 리스너(`8883`)를 추가해야 합니다(6주차 범위 외).
+`backend.host`가 기본값(`127.0.0.1`)이면 인증 없이 장치 안에서만 동작합니다. LAN에 열려면 16자 이상의 토큰이 필수입니다.
 
-## 실시간 미리보기 이미지 프라이버시
+1. 토큰을 만들고 `/etc/edgesentinel/backend.env`에 적습니다. `scripts/install.sh`가 만든 템플릿의 주석을 풀고 값을 바꾸면 됩니다.
+   ```bash
+   python3 -c 'import secrets; print(secrets.token_urlsafe(24))'
+   sudoedit /etc/edgesentinel/backend.env     # EDGESENTINEL_BACKEND_TOKEN=<만든 토큰>
+   sudo chmod 600 /etc/edgesentinel/backend.env
+   ```
+2. `config/config.yaml`의 `backend.host`를 `"0.0.0.0"`으로 바꾸고 다시 시작합니다.
+   ```bash
+   sudo systemctl restart edgesentinel-backend
+   ```
+3. 대시보드의 토큰 입력란에 같은 값을 넣습니다. API는 `Authorization: Bearer <토큰>` 헤더를 사용합니다([api.md](api.md) 1절).
+
+토큰 없이 LAN 모드로 설정하면 서비스가 `failed`로 멈추고 재시작하지 않습니다(`RestartPreventExitStatus=2`). `journalctl -u edgesentinel-backend`로 원인을 확인하고 토큰을 넣은 뒤 다시 시작하세요.
+
+## 7. 실시간 미리보기 이미지 프라이버시
 
 - AI 엔진이 생성하는 미리보기 이미지(`/dev/shm/edgesentinel/preview.jpg`)는 메모리 파일시스템(`/dev/shm`)에만 원자적으로 기록되며 디스크에 저장되지 않습니다(재부팅 시 자동 소멸).
-- 미리보기 이미지는 기존 Bearer 토큰 인증이 적용된 읽기 전용 API(`GET /api/analytics/preview`, `Cache-Control: no-store`)를 통해서만 외부에 노출됩니다.
+- 미리보기 이미지는 읽기 전용 API(`GET /api/analytics/preview`, `Cache-Control: no-store`)를 통해서만 외부에 노출됩니다. LAN에 개방하면 이 API에도 6절의 토큰이 필요합니다.
 - `config/config.yaml`에서 `analytics.preview.enabled: false`로 설정하면 미리보기 생성을 완전히 끌 수 있습니다.
+
+## 8. 한계 및 다음 단계
+
+- 현재 `1885` 리스너는 평문 TCP 위에서 비밀번호 인증을 수행하므로, 같은 LAN 구간에서 패킷 스니핑에 노출될 수 있습니다.
+- 신뢰할 수 없는 네트워크나 보안 요구가 높은 현장에서는 사설 CA 인증서를 발급해 TLS 리스너(`8883`)를 추가해야 합니다(아직 구현하지 않음).
+- 백엔드도 HTTP로 동작하므로 LAN에 개방하면 토큰과 화면 내용이 암호화되지 않습니다. 가능하면 SSH 포트 포워딩([operations.md](operations.md) 8절)을 사용하세요.

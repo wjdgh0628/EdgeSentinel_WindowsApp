@@ -8,13 +8,19 @@
 
 ## 1. 처음 설치
 
-1. **시스템 패키지 확인:** `mosquitto`, `mosquitto-clients`, `python3-pip`, `python3-yaml`이 설치되어 있어야 합니다.
+1. **시스템 패키지와 저장소:** `mosquitto`, `mosquitto-clients`, `python3-pip`, `python3-yaml`이 설치되어 있어야 합니다. 서비스 파일의 경로가 고정돼 있으므로 `orangepi` 사용자로 `/home/orangepi/EdgeSentinel`에 받습니다.
+   ```bash
+   git clone https://github.com/wjdgh0628/sideproject_EdgeSentinel.git /home/orangepi/EdgeSentinel
+   cd /home/orangepi/EdgeSentinel
+   ```
 2. **Python 의존성 설치 (고정 버전):**
    ```bash
    python3 -m pip install -r requirements.txt
    ```
-   *(DX-M1 런타임 `dx-engine`은 사전 설치 버전을 유지합니다. `paho-mqtt==1.5.1` pip 빌드가 실패하는 환경에서는 sdist를 풀어 `PYTHONPATH`에 추가해 사용할 수 있습니다.)*
-3. **모델 경로 확인:** `config/config.yaml`의 `detector.model_path`에 DXNN 모델 디렉터리가 존재하는지 확인합니다.
+   *(DX-M1 런타임 `dx-engine`은 사전 설치 버전을 유지합니다. `paho-mqtt==1.5.1` pip 빌드가 실패하는 환경에서는 sdist를 풀어 `PYTHONPATH=/path/to/paho-mqtt-1.5.1/src`로 지정해 사용할 수 있습니다.)*
+
+   > **가상환경에서는 실패할 수 있습니다.** `requirements.txt`의 `PyYAML==5.4.1`은 새 가상환경에서 소스 빌드 오류가 납니다([8주차 Day 1](week8_results.md)). Orange Pi에서는 시스템 Python과 apt의 `python3-yaml`을 사용하세요. NPU가 없는 PC에서 테스트나 데모만 돌릴 때는 `requirements-dev.txt`를 설치합니다([demo.md](demo.md)).
+3. **모델 경로 확인:** `config/config.yaml`의 `detector.model_path`에 DXNN 모델 디렉터리가 존재하는지 확인합니다. 모델 파일은 저장소에 없으며 변환 명령과 체크섬은 [model_card.md](model_card.md)에 있습니다.
 4. **설치 스크립트 실행:**
    ```bash
    # 사전 시뮬레이션
@@ -25,7 +31,7 @@
    ```
 5. **비밀 환경변수 채우기 (필요 시):**
    - `/etc/edgesentinel/uplink.env` (`600`): `uplink.enabled: true`일 때 `EDGESENTINEL_UPLINK_PASSWORD=...`
-   - `/etc/edgesentinel/backend.env` (`600`): `backend.host`를 LAN(`0.0.0.0`)으로 개방할 때 `EDGESENTINEL_BACKEND_TOKEN=<16자 이상>`
+   - `/etc/edgesentinel/backend.env` (`600`): `backend.host`를 LAN(`0.0.0.0`)으로 개방할 때 `EDGESENTINEL_BACKEND_TOKEN=<16자 이상>` (절차는 [security.md](security.md) 6절)
    - Mosquitto/journald 옵션을 적용했다면 수동 재시작:
      ```bash
      sudo systemctl restart mosquitto
@@ -44,7 +50,7 @@
 ```bash
 cd /home/orangepi/EdgeSentinel
 git pull
-python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py tests/test_week5_backend.py tests/test_week5_integration.py tests/test_week6.py
+python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week*.py
 python3 scripts/check_config.py
 sudo scripts/install.sh
 ```
@@ -140,3 +146,59 @@ sudo systemctl restart edgesentinel-recovery
 ## 7. LAN 센서 계정 추가·삭제
 
 LAN 센서용 Mosquitto 포트(`1885`), 계정 추가·삭제(`scripts/sensor_user.sh`), 방화벽 예시는 [docs/security.md](security.md)를 참고하세요.
+
+---
+
+## 8. 대시보드 접속
+
+기본 설정은 장치 안에서만 접속할 수 있습니다(`127.0.0.1:8000`, 인증 없음). PC에서는 SSH 포트 포워딩을 사용합니다.
+
+```bash
+ssh -L 8000:127.0.0.1:8000 orangepi@<ORANGEPI_LAN_IP>
+# PC 브라우저에서 http://127.0.0.1:8000/ 접속
+```
+
+LAN에 직접 열려면 토큰이 필요합니다. [security.md](security.md) 6절을 따르세요.
+
+---
+
+## 9. AI 엔진 수동 실행
+
+카메라와 NPU를 서비스와 함께 쓸 수 없으므로 먼저 서비스를 멈춥니다.
+
+```bash
+sudo systemctl stop edgesentinel-ai
+python3 ai_engine/main.py --duration 60 --no-show
+sudo systemctl start edgesentinel-ai
+```
+
+실기기 통합 테스트(`python3 -m unittest tests/test_hardware_integration.py -v`)도 같은 방법으로 서비스를 멈추고 실행합니다.
+
+---
+
+## 10. 센서 시뮬레이터와 세션 유지
+
+### 10.1 시뮬레이터 (`scripts/sim_sensor.py`)
+
+실제 센서 없이 측정값을 보냅니다. 운영 중인 장치에서 실행하면 측정값이 운영 DB에 저장되고, 전송이 끝난 센서는 보존 기간(30일) 동안 대시보드에 "무응답"으로 남습니다.
+
+```bash
+# 정상 데이터 10건 (1초 간격)
+python3 scripts/sim_sensor.py --count 10 --interval 1 --sensor-id env-01 --type temperature --base 24
+
+# 5번째부터 임계 초과(45°C): 알림 1건
+python3 scripts/sim_sensor.py --count 10 --interval 1 --sensor-id env-01 --spike-at 5 --spike-value 45
+
+# 3번째마다 잘못된 메시지(범위 초과·단위 불일치·깨진 JSON 순환)
+python3 scripts/sim_sensor.py --count 9 --interval 1 --sensor-id env-02 --bad-every 3
+```
+
+알림과 해제를 한 번에 확인하려면 `python3 scripts/demo_device.py sensor`를 사용합니다([demo.md](demo.md) 2부).
+
+### 10.2 게이트웨이가 재시작해도 메시지를 잃지 않으려면
+
+게이트웨이는 고정 client_id(`edgesentinel-gateway-local`, `clean_session=False`)로 구독하므로, 잠시 꺼져 있는 동안 브로커가 메시지를 보관합니다.
+
+- **센서도 QoS 1로 보내야 합니다.** QoS 0 메시지는 보관되지 않습니다.
+- 브로커 재시작까지 대비하려면 Mosquitto 설정에 `persistence true`가 필요합니다. 확인: `grep persistence /etc/mosquitto/mosquitto.conf`
+- 보관 한도는 `deploy/mosquitto/edgesentinel.conf`의 `max_queued_messages`(1,000건)입니다.

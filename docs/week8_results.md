@@ -88,3 +88,21 @@ PC 확인의 한계: 이 PC에는 Python 3.15와 3.9만 있어 고정 버전을 
 
 ### 5) 테스트
 Orange Pi(Python 3.10.12): 244건 실행, 243 통과, 1 skip(Playwright).
+
+## Day 4. README, 구조 문서, 최종 보고서
+
+### 1) 변경 사항
+- `README.md`: 처음 보는 사람 기준으로 다시 씀(130줄). README에서 뺀 센서 시뮬레이터·세션 유지 설명은 `operations.md`, 백엔드 토큰 설정은 `security.md`로 옮김.
+- `docs/architecture.md`, `docs/final_report.md` 추가. 수치는 새로 재지 않고 주차별 기록에서 옮김.
+- `operations`, `analytics`, `api`, `mqtt_topics`, `model_card`, `security` 문서에서 현재 코드와 다른 설명을 고침. 토픽 이름, JSON, 설정값, 코드 동작은 바꾸지 않음.
+- `tests/test_week8.py`: 문서 점검 3건 추가(상대 링크, API 경로 누락, 추적 설정 예시와 `config.yaml` 일치).
+
+### 2) 확인 (Orange Pi, Python 3.10.12, 2026-12-22)
+- 전체 테스트: 247건 실행, 246 통과, 1 skip(Playwright).
+- 새로 복제한 폴더와 새 가상환경에서 README의 PC 데모 명령을 실행: 795프레임 재생, `walkway in 4 / out 9`, `person_detected 73`.
+- `scripts/install.sh --dry-run`, `check_config.py`, `tune_tracker.py`, `sim_sensor.py`(별도 포트 브로커) 실행 확인.
+
+### 3) 작성 중 찾은 코드 문제 (고치지 않음)
+- DB가 오래 잠겨 있으면 `EventPublisher.retry_unmarked()`가 이벤트마다 최대 5초씩 기다림. 임시 DB를 잠그고 7건으로 재현하니 35.1초 동안 멈춤. AI 루프의 멈춤 기준 30초를 넘으므로 정상 프로세스가 강제 종료될 수 있음(실제 서비스에서 일어난 기록은 없음).
+- NPU 추론이 매 프레임 실패해도 루프는 계속 돌아 상태가 `degraded`에 머물고 자동 재시작되지 않음(코드로만 확인).
+- `sensor_alert_state`의 오래된 행은 자동으로 지워지지 않고, `system_monitor`는 설정 파일의 YAML 문법 오류를 따로 처리하지 않음(코드로만 확인).

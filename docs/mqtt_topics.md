@@ -11,6 +11,9 @@
 | `edgesentinel/system/health` | 5초 | 1 / **예 (retain, LWT 설정)** | `system_monitor` |
 | `edgesentinel/system/recovery` | 복구 감지/실행 시 | 1 / 아니오 | `recovery_manager` |
 | `edgesentinel/gateway/status` | 5초 | 1 / **예 (retain, LWT 설정)** | `system_monitor` (`iot_gateway`) |
+| `edgesentinel/system/status` | 5초 | 1 / **예 (retain)** | `system_monitor` |
+| `edgesentinel/sensor/{sensor_id}/data` | 센서마다 다름 | 1 / 아니오 | 외부 센서 (`iot_gateway`가 구독) |
+| `edgesentinel/{device_id}/ai/event` | 이벤트 발생 시(업링크 사용 시) | 1 / 아니오 | `iot_gateway` → 상위 브로커 |
 
 ## 1. 실시간 탐지 JSON (`edgesentinel/ai/detection`)
 
@@ -237,7 +240,7 @@
 
 ## 9. 통합 시스템 상태 JSON (`edgesentinel/system/status`, QoS 1, retain=true)
 
-`system_monitor`가 5초마다 `/dev/shm/edgesentinel/`의 상태 원본(`health`, `gateway_status`, `uplink`, `sensors`)과 30초 캐시된 systemd 서비스 상태를 하나의 JSON으로 합쳐 `/dev/shm/edgesentinel/system_status.json`에 원자적으로 기록하고, 로컬 브로커 연결 시 `edgesentinel/system/status`(QoS 1, retain)로 발행합니다. 기존 `edgesentinel/system/health`와 `edgesentinel/gateway/status`는 하위 호환을 위해 그대로 유지합니다.
+`system_monitor`가 5초마다 `/dev/shm/edgesentinel/`의 상태 원본(`health`, `gateway_status`, `uplink`, `sensors`, `analytics`)과 30초 캐시된 systemd 서비스 상태를 하나의 JSON으로 합쳐 `/dev/shm/edgesentinel/system_status.json`에 원자적으로 기록하고, 로컬 브로커 연결 시 `edgesentinel/system/status`(QoS 1, retain)로 발행합니다. 기존 `edgesentinel/system/health`와 `edgesentinel/gateway/status`는 하위 호환을 위해 그대로 유지합니다.
 
 ### 페이로드 예시
 
@@ -272,13 +275,13 @@
   - 집합에 없는 예상 외 상태 값이 들어오면 `status`는 `unknown`으로 정규화하되 원래 값을 `raw_status` 필드에 보존합니다.
 - **원본 누락·stale:** 원본 파일이 없거나 `stale`(기본 30초, `sensors`는 `sensors.stale_sec + 30`초)이면 해당 컴포넌트는 `{"status": "unknown", "reason": "source_missing|source_stale"}`로 표시됩니다.
 - **`overall`:** `health.status`를 그대로 따릅니다. `health.json`이 없거나 stale이면 `"unknown"`입니다.
-- **`warnings` 전용 항목 (`overall` 불변):** `uplink_disconnected`, `uplink_backlog_high`(업링크 활성 시 ≥100), `uplink_backlog_expired`(업링크 활성 시 만료 미전달 >0), `db_size_high`(`db_size_mb > storage.db_warn_mb`), `sensors_stale`, `sensor_inbox_backlog`, `sensor_db_failed`, `sensor_queue_dropped`, `spool_pending`, `source_stale:<name>`, `service_inactive:<unit>` (`edgesentinel-backend`는 선택 서비스로 경고 제외).
+- **`warnings` 전용 항목 (`overall` 불변):** `uplink_disconnected`, `uplink_backlog_high`(업링크 활성 시 ≥100), `uplink_backlog_expired`(업링크 활성 시 만료 미전달 >0), `db_size_high`(`db_size_mb > storage.db_warn_mb`), `sensors_stale`, `sensor_inbox_backlog`, `sensor_db_failed`, `sensor_queue_dropped`, `spool_pending`, `source_stale:<name>`, `sensor_alert_active:<sensor_id>`(10절), `service_inactive:<unit>` (서비스 5종 모두 대상).
 - **센서 상태:** `health.components.sensors` 대신 `sensors.json` 원본에서 직접 계산(`ok` / `stale` / `none` / `unknown`).
 - **브로커 장애 시 확인:** 로컬 MQTT 브로커가 죽어 있어도 `/dev/shm/edgesentinel/system_status.json`과 `python3 scripts/show_status.py`로 최신 통합 상태를 확인할 수 있습니다.
 
-### 상태 기반 센서 알림 (`sensor_alert`, `sensor_alert_cleared`) 및 `details` (6주차 Day 1)
+## 10. 센서 알림과 해제 이벤트 (`sensor_alert`, `sensor_alert_cleared`)
 
-이벤트 JSON에 선택 필드 `details`가 추가되었습니다(`schema_version: 1` 유지, 카메라 이벤트는 `null`).
+센서 이벤트는 상세값을 `details`에 담습니다(`schema_version: 1`). 카메라 이벤트의 `details`는 12~14절을 참고하세요.
 
 - **규칙 설정 키 (`config.yaml` `sensors.rules`):**
   - `op`: `>`, `>=`, `<`, `<=`만 지원 (`==`는 부동소수점 비교 무의미로 로드 시 경고 후 무시)
@@ -343,10 +346,10 @@
 ```
 
 - **`sensors.json`의 `active_alerts` 및 `system/status` 경고:**
-  - `sensors.json`에 `active_alerts: [{"sensor_id", "type", "rule_key", "since", "value", "suppressed"}]`와 `stats.alerts_cleared`가 추가됩니다.
+  - `sensors.json`에 `active_alerts: [{"sensor_id", "type", "rule_key", "since", "value", "suppressed"}]`와 `stats.alerts_cleared`가 들어 있습니다.
   - `active_alerts`가 있으면 `edgesentinel/system/status`의 `warnings`에 `sensor_alert_active:<sensor_id>`가 추가됩니다(`overall`은 변경하지 않음).
 
-### 데이터 수명 관리·업링크 나이 상한·DB 크기 보고 (6주차 Day 2)
+## 11. 데이터 보존과 업링크 나이 상한
 
 - **업링크 backlog 나이 상한 (`uplink.max_backlog_age_hours`, 기본 `72`시간):**
   - `pending_uplink`는 `captured_at >= now - max_backlog_age_hours` 범위의 미전달 이벤트만 상위 브로커로 전송합니다.
@@ -356,7 +359,7 @@
   - `storage.db_size_mb`: SQLite DB 파일과 `-wal` 파일 크기 합(MB, 소수 1자리). `storage.db_warn_mb`(기본 `1024`) 초과 시 `warnings`에 `db_size_high` 추가(`overall` 불변).
   - `storage.last_cleanup`: 최근 10분 정리 주기 결과 `{"at", "events_deleted", "readings_deleted", "snapshots_deleted"}`.
 
-### 추적 기반 카메라 이벤트 `details` 및 `events.mode` (7주차 Day 1)
+## 12. 카메라 이벤트의 추적 정보 (`details`, `events.mode`)
 
 - `config/config.yaml`의 `events.mode`가 `"track"`(기본값)이면 `IouTracker`로 확정된 객체당 1회만 `person_detected`/`vehicle_detected`/`object_detected` 이벤트를 생성합니다(`schema_version: 1` 유지).
 - `"track"` 모드의 카메라 이벤트는 `details`에 아래 필드를 포함합니다(`"filter"` 모드는 기존처럼 `details: null`):
@@ -369,7 +372,7 @@
 }
 ```
 
-### 관심 구역(ROI) 이벤트 (`zone_enter`, `zone_dwell`, `zone_exit`) (7주차 Day 2)
+## 13. 관심 구역 이벤트 (`zone_enter`, `zone_dwell`, `zone_exit`)
 
 - `events.mode: "track"`에서 `analytics.zones`에 정의된 구역에 대해 `zone_enter`, `zone_dwell`, `zone_exit`(선택) 이벤트를 발행합니다(`schema_version: 1` 유지).
 - `details` 예시:
@@ -387,7 +390,7 @@
 }
 ```
 
-### 가상 라인 통과 이벤트 (`line_cross`) 및 `ai_engine.analytics` (7주차 Day 3)
+## 14. 라인 통과 이벤트 (`line_cross`)와 분석 요약
 
 - `line_cross` 예시 (`line_snapshots: false`이면 `snapshot_path: null`, `schema_version: 1` 유지):
 ```json
@@ -404,7 +407,7 @@
   }
 }
 ```
-- `edgesentinel/system/status`의 `components.ai_engine`에 `analytics` 요약이 추가됩니다(`analytics.json` 미존재 시 `null`, 오래되면 `stale: true`, `overall` 불변):
+- `edgesentinel/system/status`의 `components.ai_engine`에 `analytics` 요약이 들어 있습니다(`analytics.json` 미존재 시 `null`, 오래되면 `stale: true`, `overall` 불변):
 ```json
 "analytics": {
   "mode": "track",
