@@ -2,6 +2,7 @@
 
 ## 다음 버전
 
+- Python 없이 실행되는 Windows 앱을 만들 수 있습니다(`build_app.bat`). 대시보드가 앱 창에 바로 뜹니다.
 - Windows PC에서 웹캠, AI 감지, 대시보드를 실행합니다(`start_windows.bat`). CPU로 분석하며 센서와 자동 복구는 없습니다.
 - 대시보드 카메라 화면을 5초마다 바뀌는 사진에서 초당 최대 10장의 실시간 화면으로 바꿨습니다. 보고 있을 때만 켜지며, `analytics.preview.live_fps`로 조절합니다.
 

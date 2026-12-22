@@ -14,7 +14,7 @@ import webbrowser
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Callable, Dict, Optional, Sequence
 
 import uvicorn
 import yaml
@@ -33,6 +33,8 @@ from system_monitor.pc_status import build_pc_status
 from system_monitor.retention import cleanup_snapshots, remove_snapshot_files, resolve_storage_retention
 
 KST = timezone(timedelta(hours=9))
+# Data, logs, and settings. The packaged app points this at the user's own folder.
+DATA_ROOT = Path(os.environ.get("EDGESENTINEL_DATA_DIR") or ROOT)
 DEFAULT_CONFIG = ROOT / "config" / "windows.yaml"
 MODEL_URL = "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n.pt"
 MODEL_SHA256 = "9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef"
@@ -48,7 +50,7 @@ class LaunchError(Exception):
 
 def under_root(raw: Any) -> Path:
     path = Path(raw)
-    return path if path.is_absolute() else ROOT / path
+    return path if path.is_absolute() else DATA_ROOT / path
 
 
 def load_config(path: Path) -> Dict[str, Any]:
@@ -97,8 +99,11 @@ def start_ai(config_path: Path, err_file: Any) -> subprocess.Popen:
     # Webcam analysis stays on this PC: no usage reports, update checks, or automatic installs.
     env["YOLO_OFFLINE"] = "true"
     env["YOLO_AUTOINSTALL"] = "false"
+    env["EDGESENTINEL_DATA_DIR"] = str(DATA_ROOT)
+    # The packaged app has no separate Python, so it starts itself in AI mode.
+    frozen = bool(getattr(sys, "frozen", False))
     cmd = [
-        sys.executable, "-m", "ai_engine.main",
+        sys.executable, *([] if frozen else ["-m", "scripts.windows_app"]), "--ai-engine",
         "--config", str(config_path), "--no-show", "--exit-on-stdin-close",
     ]
     # Own process group: Ctrl+C reaches only this launcher, which then closes stdin so the AI can
@@ -127,7 +132,7 @@ def run_cleanup(repo: EventRepository, cfg: Dict[str, Any]) -> Dict[str, Any]:
     st_cfg = cfg.get("storage") or {}
     ret = resolve_storage_retention(st_cfg)
     removed = cleanup_snapshots(
-        ROOT,
+        DATA_ROOT,
         str(st_cfg.get("snapshot_dir", "data/events")),
         max_age_days=ret["snapshot_retention_days"],
         max_total_mb=ret["snapshot_max_total_mb"],
@@ -136,7 +141,7 @@ def run_cleanup(repo: EventRepository, cfg: Dict[str, Any]) -> Dict[str, Any]:
     now_dt = datetime.now(KST)
     cutoff = (now_dt - timedelta(days=ret["event_retention_days"])).isoformat(timespec="milliseconds")
     res = repo.delete_events_before(cutoff)
-    extra = remove_snapshot_files(ROOT, res["snapshot_paths"])
+    extra = remove_snapshot_files(DATA_ROOT, res["snapshot_paths"])
     return {
         "at": now_dt.isoformat(timespec="seconds"),
         "events_deleted": int(res["deleted"]),
@@ -145,11 +150,17 @@ def run_cleanup(repo: EventRepository, cfg: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def run(args: argparse.Namespace) -> int:
+def run(
+    args: argparse.Namespace,
+    on_ready: Optional[Callable[[str], Any]] = None,
+    stop: Optional[threading.Event] = None,
+) -> int:
+    """Run until ``stop`` is set, the AI ends, or Ctrl+C. ``on_ready(url)`` replaces opening a browser."""
+    stop = threading.Event() if stop is None else stop
     config_path = Path(args.config).resolve()
     cfg = load_config(config_path)
-    settings = load_settings(config_path, ROOT)
-    settings = replace(settings, shm_dir=under_root(settings.shm_dir), port=args.port or settings.port)
+    settings = load_settings(config_path, DATA_ROOT)
+    settings = replace(settings, shm_dir=under_root(settings.shm_dir), port=settings.port if args.port is None else args.port)
     model_path = under_root((cfg.get("detector") or {}).get("model_path") or "data/models/yolo26n.pt")
     camera_index = int((cfg.get("camera") or {}).get("device_index", 0))
     url = f"http://127.0.0.1:{settings.port}/"
@@ -158,13 +169,17 @@ def run(args: argparse.Namespace) -> int:
         sock = bind_port(settings.port)  # also stops a second copy from using the same webcam and DB
     except DemoError as exc:
         raise LaunchError(f"{exc}\n이미 실행 중이면 {url} 을 여세요.") from exc
+    if settings.port == 0:  # 0 = any free port
+        settings = replace(settings, port=sock.getsockname()[1])
+        url = f"http://127.0.0.1:{settings.port}/"
 
     proc: Optional[subprocess.Popen] = None
     server: Optional[uvicorn.Server] = None
     thread: Optional[threading.Thread] = None
-    err_path = ROOT / "logs" / "ai_stderr.log"
+    err_path = DATA_ROOT / "logs" / "ai_stderr.log"
     try:
-        if not model_path.exists():
+        shipped = ROOT / ((cfg.get("detector") or {}).get("model_path") or "data/models/yolo26n.pt")
+        if not model_path.exists() and not shipped.exists():
             if model_path.name != "yolo26n.pt":
                 raise LaunchError(f"AI 모델 파일이 없습니다: {model_path}")
             download_model(model_path)
@@ -208,7 +223,9 @@ def run(args: argparse.Namespace) -> int:
 
         print(f"대시보드: {url}")
         print("AI를 준비하는 동안 카메라 화면은 몇 초 뒤에 나옵니다. 끝내려면 Ctrl+C를 누르세요.", flush=True)
-        if not args.no_browser:
+        if on_ready is not None:
+            on_ready(url)
+        elif not args.no_browser:
             webbrowser.open(url)
 
         started = time.monotonic()
@@ -219,7 +236,7 @@ def run(args: argparse.Namespace) -> int:
                 write_status(False, last_cleanup)
                 print(
                     f"AI가 멈췄습니다(종료 코드 {proc.returncode}). "
-                    f"원인은 {ROOT / 'logs' / 'edgesentinel.log'} 와 {err_path} 에 있습니다.",
+                    f"원인은 {DATA_ROOT / 'logs' / 'edgesentinel.log'} 와 {err_path} 에 있습니다.",
                     file=sys.stderr,
                 )
                 return 1
@@ -229,7 +246,8 @@ def run(args: argparse.Namespace) -> int:
             write_status(True, last_cleanup)
             if args.duration > 0 and time.monotonic() - started >= args.duration:
                 return 0
-            time.sleep(STATUS_INTERVAL_SEC)
+            if stop.wait(STATUS_INTERVAL_SEC):
+                return 0
         print("대시보드가 예기치 않게 멈췄습니다.", file=sys.stderr)
         return 1
     finally:

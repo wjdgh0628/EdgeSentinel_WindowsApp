@@ -13,9 +13,11 @@ from typing import Any, Dict, List, Optional
 import cv2
 import yaml
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+CODE_ROOT = Path(__file__).resolve().parents[1]
+# The packaged Windows app keeps data outside its program folder; everywhere else both are the same.
+PROJECT_ROOT = Path(os.environ.get("EDGESENTINEL_DATA_DIR") or CODE_ROOT)
+if str(CODE_ROOT) not in sys.path:
+    sys.path.insert(0, str(CODE_ROOT))
 
 from ai_engine.camera import CameraManager
 from ai_engine.detector import Detection
@@ -87,6 +89,13 @@ def resolve_project_path(raw: Any, project_root: Path = PROJECT_ROOT) -> Path:
     """Absolute paths stay as they are; relative ones are taken from the project folder."""
     path = Path(raw)
     return path if path.is_absolute() else Path(project_root) / path
+
+
+def resolve_model_path(raw: Any) -> Path:
+    """Prefer a model in the data folder, then the one shipped with the program."""
+    path = resolve_project_path(raw)
+    shipped = resolve_project_path(raw, CODE_ROOT)
+    return shipped if not path.exists() and shipped.exists() else path
 
 
 def watch_stdin_close(on_close: Any) -> threading.Thread:
@@ -169,7 +178,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--config",
         type=Path,
-        default=PROJECT_ROOT / "config" / "config.yaml",
+        default=CODE_ROOT / "config" / "config.yaml",
         help="Path to config.yaml",
     )
     parser.add_argument("--show", action="store_true", help="Show OpenCV display window")
@@ -254,7 +263,7 @@ def main() -> int:
     if not model_path:
         logger.error("detector.model_path is missing in %s", args.config)
         return 1
-    model_path = str(resolve_project_path(model_path))
+    model_path = str(resolve_model_path(model_path))
 
     conf_threshold = (
         args.conf
