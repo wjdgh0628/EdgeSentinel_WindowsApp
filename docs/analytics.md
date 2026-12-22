@@ -204,3 +204,6 @@ rm -rf /tmp/vtest
 
 - **원거리 소형 객체 탐지 끊김과 ID 분할**: DX-M1 INT8 양자화 모델은 화면에서 작은 사람(높이 약 80px 이하)의 탐지가 프레임 간 자주 끊기며, 이로 인해 같은 보행자가 여러 트랙 ID로 분할될 수 있습니다. `analytics.tracker.max_missed_sec`와 `max_center_dist_ratio` 조정으로 상당 부분 완화할 수 있으나(`vtest.avi` 기준 `person_detected` 123 → 73건, 약 41% 감소), 완전히 없애려면 모델·입력 해상도 쪽 개선이 필요합니다(8주차 이후 과제).
 - **오프라인 추적 튜닝**: `ai_engine/main.py --source ... --dump-detections <path.jsonl>`로 NPU 탐지 결과를 한 번만 저장해 두면, `scripts/tune_tracker.py --dets <path.jsonl> --config <yaml> --grid`로 NPU·DB·스냅샷 없이 수 초 만에 파라미터 조합을 비교할 수 있습니다.
+- **재시작 시 ID 초기화**: 추적기·구역·라인 상태는 메모리에만 유지되므로 AI 엔진이 재시작되면 기존 트랙 ID가 초기화됩니다. 구역 안에 사람이 서 있는 상태에서 재시작하면 `person_detected` 1건과 `zone_enter` 1건이 다시 생성되는 것이 정상 동작이며, 시작 이후 누적 라인 카운트(`analytics.json`)도 0부터 다시 시작합니다(DB 이력은 유지).
+- **가림·원근·혼잡 ID 전환**: 단순 IoU + 중심 거리 기반 추적기이므로 장시간 가림, 원근에 따른 박스 크기 급변, 여러 사람이 가까이 엇갈리는 혼잡 구간에서는 ID가 전환될 수 있습니다.
+- **차량 클래스 미시험**: `bicycle`/`car` 등 차량 클래스는 단위 테스트와 설정 지원만 검증되었으며, 실외 차량 주행 영상에 대한 실기기 검증은 아직 수행하지 않았습니다.

@@ -219,3 +219,43 @@
 | `events.person_detected` | 73 | `[35..45]` | **FAIL** |
 
 - **원인**: 라인 `in/out`은 모두 육안 기대 범위에 들어왔으나, DX-M1 INT8 모델의 원거리 소형 보행자(≤80px) 탐지 끊김으로 인해 `person_detected`와 `plaza.enter`가 실제보다 높게 남고, `max_missed_sec=3.0`에서 혼잡 구간 인접 보행자가 같은 트랙으로 이어지며 `plaza.dwell`이 6건으로 증가함. 완전한 해소는 모델·해상도 개선(8주차 이후 과제)이 필요.
+
+## Day 5: 통합 테스트 + 성능 비교 + 실기기 검증
+
+### 1) 자동 통합 테스트 (`tests/test_week7_integration.py`)
+- 카메라·NPU·외부 브로커 없이 `FramePipeline` + `FakeDetector` + 임시 DB/shm + `FakeUplinkMqtt` + FastAPI `TestClient`로 7건 작성·통과:
+  1. 전체 흐름(사람 A 25초 체류 + 사람 B 0.3초 겹침 후 라인 `in` 통과 → 업링크 중복 0 → `analytics.json`·`build_system_status` → 백엔드 4개 API 일치)
+  2. 구역 내 0.6초 가림 → 같은 `track_id` 유지, `zone_enter` 추가 0, 체류 유지
+  3. 재시작 시 추적기·구역·라인 초기화 → 서 있는 사람에 대해 `person_detected` 1 + `zone_enter` 1 추가 발생(정상 동작 고정)
+  4. `events.mode: filter` 회귀 (구역·라인 이벤트 0, `analytics.json` `mode="filter"`)
+  5. 6주차 보존 정리(31일 전 `line_cross`/`zone_dwell` 삭제) 후 `/api/analytics/lines` 일관성
+  6. 자기 교차 구역·선 위 `in_point` 설정 → `check_startup_config` 종료 코드 2
+  7. `data/clips/vtest_dets_yolo26n_w3.jsonl` 오프라인 회귀 테스트(`walkway 4/9`, `person 73`, `plaza 44/6`)
+- 전체 테스트: **230건 실행, 229건 통과, 1건 skip** (`playwright` 미설치).
+
+### 2) 실기기 성능 비교 (`data/clips/vtest.avi`, 795프레임, 768×576 @ 10fps, DX-M1 NPU, 2026-12-22 11:56~12:00 KST)
+| 조건 | `process_fps` | `avg_infer_ms` | `avg_analytics_ms` | `preview_ms` | 기준 판정 |
+| --- | :---: | :---: | :---: | :---: | :---: |
+| `events.mode: filter` (미리보기 끔) | 12.5 | 72.09 | 0.00 | - | 기준선 |
+| `track`, 구역·라인 없음 (미리보기 끔) | 12.8 (+2.4%) | 72.28 | 0.89 | - | 통과 |
+| `track`, 구역 1·라인 1 + 미리보기 켬 | 12.1 (-3.2%) | 73.46 | 1.65 | 14.93 (2초 주기) | **통과** (`avg_analytics ≤ 5ms`, `fps 감소 ≤ 10%`) |
+
+- 운영 카메라(`1280×720`, 서비스 상태 `analytics.json`): 사전 `12.8 fps` (`infer 59.8 ms`, `analytics 0.76 ms`), 재부팅 후 `15.8 fps` (`infer 56.5 ms`, `analytics 0.19 ms`, `preview 2.83 ms`).
+
+### 3) 실기기 7개 시나리오 확인 (2026-12-22 KST)
+- 사전 상태(11:56:55): `show_status.py` `overall=ok`, 5종 서비스 `active`, 운영 DB `5,028건` (`line_cross: 59`, `person_detected: 4,554`, `zone_enter: 287`, `zone_dwell: 71` 등).
+- 재생 영상: OpenCV 샘플 `data/clips/vtest.avi` (768×576, 10fps, 79.5초, 원거리 광장 보행 화각 — 얼굴 식별 불가, 8주차 데모 재사용을 위해 `data/clips/`에 유지, `.gitignore` 대상).
+
+| # | 시나리오 | 시각 (KST) | 관찰 수치 / 확인 내용 | 판정 |
+| :-: | --- | --- | --- | :---: |
+| 1 | 재생: 구역 진입·체류 | 11:59~12:00 | `plaza`: `enter=44, dwell=6, exit=40` (`262419f` 기준치 `44/6`과 100% 일치; `replay_check`은 육안 기대치 대비 INT8 소형 객체 한계로 FAIL) | **회귀 없음** |
+| 2 | 재생: 라인 카운트 | 11:59~12:00 | `walkway`: `in=4` (`[4..6]`), `out=9` (`[7..9]`) — 육안 기대 범위 일치 | **통과** |
+| 3 | 재생: 가림·교차 | 11:59~12:00 | `vtest.avi` 광장 가로등·교차 구간: `max_missed_sec=3.0`, `max_center_dist_ratio=1.0`으로 트랙 `184→106`(-42.4%) 완화, 혼잡 교차 일부 ID 전환 잔존 | **통과(한계 기록)** |
+| 4 | 운영 미리보기·대시보드 | Day 4 + 12:00 | 운영 대시보드 5초 폴링·미리보기 갱신(`14.4→14.0 fps`, blob URL 교체), 임시 `:8010` 재생 백엔드 통과 추이·필터·상세 모달 확인 | **통과** |
+| 5 | 재생 격리 | 11:56~12:00 | 3회 재생 전후 운영 DB `5,028 → 5,028` (변동 0), `/dev/shm/edgesentinel/heartbeat.json` (`pid=13247`) 불변 | **통과** |
+| 6 | 업링크 전달 | 12:01:00 | 임시 1884 브로커 + `uplink.enabled: true` → 70건 수신(`person_detected: 64`, `vehicle_detected: 4`, `sensor_alert: 1`, `sensor_alert_cleared: 1`), 중복 0건 → `uplink.enabled: false` 복원 | **통과** |
+| 7 | 재부팅 1회 | 12:02:20~12:03:01 | `sudo reboot` 후 5종 서비스 모두 `active`, `analytics.json`(`15.8 fps`, `door in=0/out=0`)·`preview.jpg`(38,341B) 갱신 재개, `show_status.py` AI 줄 정상 | **통과** |
+
+### 4) 발견한 문제와 조치
+- 7주차 Day 5 검증 중 신규 코드 결함은 발견되지 않음.
+- 원거리 소형 보행자(≤80px)에서의 DX-M1 INT8 탐지 끊김에 따른 ID 분할은 알려진 한계로 `docs/analytics.md`와 `docs/week7_results.md`에 기록하고 8주차 이후 개선 과제로 유지.
