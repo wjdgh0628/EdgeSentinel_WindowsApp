@@ -20,4 +20,4 @@
 | --- | --- | --- | --- |
 | 깨끗한 Python 3.10 venv (`ultralytics`/`torch` 미설치) | `requirements-dev.txt` | **230건 실행, 229 통과, 1 skip (`8.445s`)** | `check_config.py` OK, `test_07` 실제 실행, `NpuDetector` 예외 순서 확인, skip은 Playwright 1건만 |
 | Orange Pi 5 Plus (시스템 Python 3.10.12) | `requirements.txt` (기존 유지) | **230건 실행, 229 통과, 1 skip (`8.334s`)** | `edgesentinel-ai` 재시작 후 `show_status.py` `ai_engine: ok`, `npu: ok`, `using_dx_m1_npu=True` 확인 |
-| GitHub Actions (`ubuntu-latest`, Python 3.10) | `requirements-dev.txt` | 푸시 후 확인 | 워크플로: `.github/workflows/tests.yml` |
+| GitHub Actions (`ubuntu-latest`, Python 3.10) | `requirements-dev.txt` | **성공** (테스트 단계 약 7초, 작업 전체 31초) | [커밋 `42ad6cc` 실행 결과](https://github.com/wjdgh0628/sideproject_EdgeSentinel/actions/runs/50967907955), 워크플로: `.github/workflows/tests.yml` |
