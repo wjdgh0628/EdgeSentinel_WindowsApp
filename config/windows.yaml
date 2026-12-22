@@ -1,0 +1,103 @@
+# Windows PC용 설정: 웹캠, AI 감지, 대시보드만 사용합니다.
+# 실행: start_windows.bat (또는 .venv\Scripts\python scripts\run_windows.py)
+device_id: "windows-pc"
+
+camera:
+  id: "webcam"
+  api: "dshow"          # 웹캠이 열리지 않으면 "msmf"로 바꿔 보세요
+  device_index: 0       # 웹캠이 여러 대면 1, 2, ...
+  width: 1280
+  height: 720
+  fourcc: "MJPG"
+  fps: 30
+  reconnect_interval_sec: 3.0
+  max_consecutive_failures: 10
+
+detector:
+  model_path: "data/models/yolo26n.pt"
+  confidence: 0.25
+  image_size: 640
+  require_npu: false
+  target_classes: null
+
+events:
+  mode: "track"
+  min_confidence: 0.5
+  classes: ["person", "bicycle", "car"]
+  class_thresholds:
+    person: 0.5
+    bicycle: 0.45
+    car: 0.45
+  cooldown_sec: 10.0
+  iou_threshold: 0.3
+  resend_interval_sec: 5.0
+
+storage:
+  db_path: "data/edgesentinel.db"
+  snapshot_dir: "data/events"
+  jpeg_quality: 90
+  busy_timeout_sec: 5.0
+  event_retention_days: 30
+  snapshot_retention_days: 7
+  snapshot_max_total_mb: 2000
+  db_warn_mb: 1024
+  annotate_snapshots: true
+
+mqtt:
+  enabled: false
+
+display:
+  show_window: false
+
+logging:
+  level: "INFO"
+  file: "logs/edgesentinel.log"
+  max_bytes: 10485760
+  backup_count: 5
+
+uplink:
+  enabled: false
+
+sensors:
+  enabled: false
+
+backend:
+  host: "127.0.0.1"     # 이 PC에서만 접속할 수 있습니다
+  port: 8000
+  shm_dir: "data/run"   # 상태 파일과 미리보기 화면을 두는 폴더
+  status_stale_sec: 30
+  max_page_size: 200
+
+analytics:
+  tracker:
+    iou_threshold: 0.3
+    max_center_dist_ratio: 0.5
+    min_hits: 3
+    max_missed_sec: 2.0
+  zone_min_frames: 3
+  zone_exit_grace_sec: 2.0
+  zones:
+    - id: "center"
+      name: "화면 가운데"
+      polygon: [[0.30, 0.30], [0.70, 0.30], [0.70, 1.00], [0.30, 1.00]]
+      classes: ["person"]
+      enter_event: true
+      dwell_sec: 20
+      exit_event: false
+  line_rearm_sec: 2.0
+  line_max_gap_sec: 0.5
+  line_hysteresis: 0.02
+  line_snapshots: false
+  status_interval_sec: 1.0
+  lines:
+    - id: "middle"
+      name: "가운데 선"
+      points: [[0.50, 0.05], [0.50, 1.00]]
+      in_point: [0.75, 0.60]
+      classes: ["person", "bicycle"]
+  preview:
+    enabled: true
+    interval_sec: 2.0   # 아무도 보지 않을 때 저장 간격
+    live_fps: 15        # 대시보드를 보는 동안의 초당 장수(0 = 끔)
+    width: 960
+    jpeg_quality: 75

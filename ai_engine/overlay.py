@@ -2,7 +2,6 @@
 
 import logging
 import math
-import os
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -10,6 +9,7 @@ import cv2
 import numpy as np
 
 from analytics.geometry import anchor_point, to_pixels
+from system_monitor.fileutil import replace_file
 
 logger = logging.getLogger(__name__)
 
@@ -189,7 +189,7 @@ def write_preview_atomic(path: Path, img: np.ndarray, jpeg_quality: int = 70) ->
         if not ok:
             raise OSError("JPEG encode failed")
         tmp.write_bytes(buf.tobytes())
-        os.replace(tmp, target)
+        replace_file(tmp, target)
         return True
     except (OSError, cv2.error) as exc:
         logger.warning("Failed to write preview image %s: %s", target, exc)

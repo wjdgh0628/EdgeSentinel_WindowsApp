@@ -5,6 +5,8 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+from system_monitor.fileutil import replace_file
+
 INFER_FAIL_TIMEOUT_SEC = 30.0
 
 
@@ -56,7 +58,7 @@ def write_heartbeat(
             }
         )
     )
-    os.replace(tmp, path)
+    replace_file(tmp, path)
 
 
 def read_heartbeat(path: Path):

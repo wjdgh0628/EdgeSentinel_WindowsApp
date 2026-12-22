@@ -4,6 +4,7 @@ import logging.handlers
 import os
 import signal
 import sys
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -82,6 +83,28 @@ def setup_logging(log_cfg: Dict[str, Any], project_root: Path = PROJECT_ROOT) ->
     return logging.getLogger("edgesentinel.main")
 
 
+def resolve_project_path(raw: Any, project_root: Path = PROJECT_ROOT) -> Path:
+    """Absolute paths stay as they are; relative ones are taken from the project folder."""
+    path = Path(raw)
+    return path if path.is_absolute() else Path(project_root) / path
+
+
+def watch_stdin_close(on_close: Any) -> threading.Thread:
+    """Call ``on_close`` once stdin reaches EOF, which also happens when the parent process dies."""
+
+    def _wait() -> None:
+        try:
+            while sys.stdin.buffer.read(1):
+                pass
+        except (OSError, ValueError):
+            pass
+        on_close()
+
+    thread = threading.Thread(target=_wait, name="stdin-watch", daemon=True)
+    thread.start()
+    return thread
+
+
 def build_event_payload(
     device_id: str,
     detections: List[Detection],
@@ -153,6 +176,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--no-show", action="store_true", help="Disable OpenCV display window")
     parser.add_argument("--allow-cpu", action="store_true", help="Allow CPU fallback even if require_npu=true")
     parser.add_argument("--duration", type=float, default=0.0, help="Run for N seconds then exit (0 = infinite)")
+    parser.add_argument("--exit-on-stdin-close", action="store_true", help="Stop when stdin closes (used by the PC launcher)")
     parser.add_argument("--conf", type=float, default=None, help="Override confidence threshold")
     parser.add_argument("--source", type=Path, default=None, help="Video file path for offline replay mode")
     parser.add_argument("--out-dir", type=Path, default=None, help="Output directory for replay mode (required with --source)")
@@ -230,6 +254,7 @@ def main() -> int:
     if not model_path:
         logger.error("detector.model_path is missing in %s", args.config)
         return 1
+    model_path = str(resolve_project_path(model_path))
 
     conf_threshold = (
         args.conf
@@ -266,6 +291,14 @@ def main() -> int:
     signal.signal(signal.SIGINT, _handle_signal)
     signal.signal(signal.SIGTERM, _handle_signal)
 
+    def _handle_stdin_close() -> None:
+        nonlocal running
+        logger.info("Launcher closed stdin; shutting down gracefully...")
+        running = False
+
+    if getattr(args, "exit_on_stdin_close", False):
+        watch_stdin_close(_handle_stdin_close)
+
     camera = CameraManager(
         device_index=cam_cfg.get("device_index", 0),
         width=cam_cfg.get("width", 1280),
@@ -274,8 +307,11 @@ def main() -> int:
         fps=cam_cfg.get("fps", 30),
         reconnect_interval_sec=cam_cfg.get("reconnect_interval_sec", 3.0),
         max_consecutive_failures=cam_cfg.get("max_consecutive_failures", 10),
+        api=cam_cfg.get("api", "v4l2"),
     )
-    heartbeat_path = Path("/dev/shm/edgesentinel/heartbeat.json")
+    be_cfg = cfg.get("backend") if isinstance(cfg.get("backend"), dict) else {}
+    status_dir = resolve_project_path(be_cfg.get("shm_dir", "/dev/shm/edgesentinel"))
+    heartbeat_path = status_dir / "heartbeat.json"
     instance_id = new_instance_id()
     last_frame = time.monotonic()
     try:
@@ -307,8 +343,8 @@ def main() -> int:
 
     an_cfg = cfg.get("analytics") if isinstance(cfg.get("analytics"), dict) else {}
     status_interval_sec = float(an_cfg.get("status_interval_sec", 1.0))
-    analytics_shm_path = Path("/dev/shm/edgesentinel/analytics.json")
-    preview_shm_path = Path("/dev/shm/edgesentinel/preview.jpg")
+    analytics_shm_path = status_dir / "analytics.json"
+    preview_shm_path = status_dir / "preview.jpg"
     pv_cfg = an_cfg.get("preview") if isinstance(an_cfg.get("preview"), dict) else {}
     preview_enabled = bool(pv_cfg.get("enabled", True))
     preview_schedule = PreviewSchedule(

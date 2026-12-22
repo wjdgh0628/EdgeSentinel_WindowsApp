@@ -502,6 +502,12 @@ def create_app(
                     preview_id = str(st.st_mtime_ns)
                     is_new = preview_id != after
                     data = f.read() if is_new else b""
+            except PermissionError:
+                # On Windows the file cannot be opened for the instant in which it is being replaced.
+                if time.monotonic() >= deadline:
+                    raise HTTPException(status_code=404, detail="Preview image not available")
+                await asyncio.sleep(PREVIEW_POLL_SEC)
+                continue
             except OSError:
                 raise HTTPException(status_code=404, detail="Preview image not available")
             if is_new or time.monotonic() >= deadline:

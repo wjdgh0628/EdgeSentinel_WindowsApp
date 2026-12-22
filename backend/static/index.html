@@ -322,6 +322,9 @@
     display: block;
   }
   .line-hover { font-size: 0.82rem; color: #38bdf8; min-height: 1.2em; }
+  /* PC version: parts that need the edge device are not running, so do not show them. */
+  body.pc-profile .device-only { display: none; }
+  body.pc-profile .grid-main { grid-template-columns: 1fr; }
   @media (max-width: 1024px) {
     .analytics-grid { grid-template-columns: 1fr; }
   }
@@ -389,7 +392,7 @@
         <span>최근 이벤트</span>
         <span class="filters">
           <select id="typeFilter" aria-label="유형 필터"><option value="">전체 유형</option></select>
-          <select id="sourceFilter" aria-label="출처 필터">
+          <select id="sourceFilter" class="device-only" aria-label="출처 필터">
             <option value="">전체 출처</option>
             <option value="camera">카메라</option>
             <option value="sensor">센서</option>
@@ -400,7 +403,7 @@
         <table>
           <thead>
             <tr>
-              <th>시각</th><th>유형</th><th>클래스</th><th>신뢰도</th><th>출처</th><th>발행</th><th>업링크</th>
+              <th>시각</th><th>유형</th><th>클래스</th><th>신뢰도</th><th>출처</th><th class="device-only">발행</th><th class="device-only">업링크</th>
             </tr>
           </thead>
           <tbody id="eventsBody"></tbody>
@@ -411,7 +414,7 @@
       </div>
     </section>
 
-    <section>
+    <section class="device-only">
       <h2><span>외부 센서</span></h2>
       <div id="sensorList" class="sensor-list"></div>
       <div class="chart-box">
@@ -605,6 +608,8 @@
     document.getElementById("deviceTitle").textContent = "EdgeSentinel — " + (data.device_id || "-");
     document.getElementById("lastUpdate").textContent = "마지막 갱신: " + fmtShortTime(data.timestamp);
 
+    const isPc = data.profile === "pc";
+    document.body.classList.toggle("pc-profile", isPc);
     const c = data.components || {};
     const svcUnits = (c.services && c.services.units) || {};
     const activeCnt = Object.values(svcUnits).filter((v) => v === "active").length;
@@ -615,12 +620,12 @@
 
     const items = [
       { title: "AI 엔진", st: (c.ai_engine && c.ai_engine.status) || "unknown", body: "인스턴스: " + ((c.ai_engine && c.ai_engine.instance_id) || translateReason(c.ai_engine && c.ai_engine.reason)) },
-      { title: "NPU", st: (c.npu && c.npu.status) || "unknown", body: (c.npu && c.npu.detail) || translateReason(c.npu && c.npu.reason) },
+      { title: isPc ? "AI 연산 장치" : "NPU", st: (c.npu && c.npu.status) || "unknown", body: (c.npu && c.npu.detail) || translateReason(c.npu && c.npu.reason) },
       { title: "카메라", st: (c.camera && c.camera.status) || "unknown", body: (c.camera && c.camera.device ? (c.camera.device + " (프레임 " + (c.camera.frames_fresh ? "정상" : "지연") + ")") : translateReason(c.camera && c.camera.reason)) },
       { title: "로컬 MQTT", st: (c.mqtt && c.mqtt.status) || "unknown", body: "브로커 연결: " + (c.mqtt && c.mqtt.broker_connected === true ? "연결됨" : (c.mqtt && c.mqtt.broker_connected === false ? "끊김" : "-")) },
       { title: "업링크", st: (c.uplink && c.uplink.status) || "unknown", body: (c.uplink && c.uplink.reason) ? translateReason(c.uplink.reason) : ("대기 " + ((c.uplink && c.uplink.backlog) ?? "-") + "건 / 최근: " + fmtShortTime(c.uplink && c.uplink.last_uplinked_at)) },
       { title: "센서", st: (c.sensors && c.sensors.status) || "unknown", body: (c.sensors && c.sensors.reason) ? translateReason(c.sensors.reason) : ("총 " + ((c.sensors && c.sensors.count) ?? 0) + "개 / 무응답 " + ((c.sensors && c.sensors.stale && c.sensors.stale.length) || 0) + "개") },
-      { title: "저장", st: (c.storage && c.storage.status) || "unknown", body: "디스크 " + ((c.storage && c.storage.disk_percent) ?? "-") + "% / DB " + ((c.storage && c.storage.db_size_mb != null) ? (c.storage.db_size_mb + "MB") : "-") + " / 미발행 " + ((c.storage && c.storage.unpublished_count) ?? "-") + " / 스풀 " + ((c.storage && c.storage.spool_count) ?? "-") },
+      { title: "저장", st: (c.storage && c.storage.status) || "unknown", body: "디스크 " + ((c.storage && c.storage.disk_percent) ?? "-") + "% / DB " + ((c.storage && c.storage.db_size_mb != null) ? (c.storage.db_size_mb + "MB") : "-") + (isPc ? "" : " / 미발행 " + ((c.storage && c.storage.unpublished_count) ?? "-") + " / 스풀 " + ((c.storage && c.storage.spool_count) ?? "-")) },
       { title: "서비스", st: (c.services && c.services.status) || "unknown", body: "활성 " + activeCnt + "/" + totalCnt },
       { title: "데이터 출처", st: data.served_from === "system_status" ? "ok" : "degraded", body: (data.served_from || "-") + " (" + srcAges + ")" },
     ];
@@ -628,6 +633,7 @@
     const container = document.getElementById("statusCards");
     clearChildren(container);
     for (const it of items) {
+      if (isPc && it.st === "disabled") continue;
       const card = el("div", "card");
       const head = el("div", "card-head");
       head.appendChild(el("span", "card-title", it.title));
@@ -690,8 +696,8 @@
     tr.appendChild(el("td", "", ev.class_name));
     tr.appendChild(el("td", "", Math.round((ev.confidence || 0) * 100) + "%"));
     tr.appendChild(el("td", "", ev.source === "sensor" ? "센서" : "카메라"));
-    tr.appendChild(el("td", "", ev.published ? "✓" : "✗"));
-    tr.appendChild(el("td", "", ev.uplinked ? "✓" : "✗"));
+    tr.appendChild(el("td", "device-only", ev.published ? "✓" : "✗"));
+    tr.appendChild(el("td", "device-only", ev.uplinked ? "✓" : "✗"));
     tr.addEventListener("click", () => openEventModal(ev.event_id));
     if (isNew) {
       setTimeout(() => tr.classList.remove("highlight"), 3000);
@@ -1137,10 +1143,10 @@
       const sp1 = el("span");
       sp1.appendChild(document.createTextNode("오늘(" + (data.date || "-") + ") 클래스별 이벤트: "));
       sp1.appendChild(el("strong", "", clsStr));
-      const sp2 = el("span");
+      const sp2 = el("span", "device-only");
       sp2.appendChild(document.createTextNode("센서 알림: "));
       sp2.appendChild(el("strong", "", String(data.sensor_alerts ?? 0)));
-      const sp3 = el("span");
+      const sp3 = el("span", "device-only");
       sp3.appendChild(document.createTextNode("센서 측정값: "));
       sp3.appendChild(el("strong", "", String(data.readings_count ?? 0)));
       line.appendChild(sp1);

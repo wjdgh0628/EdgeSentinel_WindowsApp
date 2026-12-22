@@ -36,11 +36,17 @@ OPTIONAL_UNITS = frozenset()
 
 
 def read_json_file(path: Path) -> Optional[Dict[str, Any]]:
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else None
-    except (OSError, ValueError, TypeError):
-        return None
+    for attempt in range(3):
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else None
+        except PermissionError:
+            # On Windows a file cannot be opened for the instant in which it is being replaced.
+            if attempt < 2:
+                time.sleep(0.005)
+        except (OSError, ValueError, TypeError):
+            return None
+    return None
 
 
 def read_shm_sources(shm_dir: Path) -> Dict[str, Optional[Dict[str, Any]]]:

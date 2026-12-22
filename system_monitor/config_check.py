@@ -31,6 +31,12 @@ def validate_config(cfg: Any) -> List[str]:
     if not isinstance(device_id, str) or not DEVICE_ID_RE.match(device_id):
         errors.append(f"device_id invalid: {device_id!r} (expected ^[A-Za-z0-9_.-]{{1,64}}$)")
 
+    # 1b. Camera API (Windows uses dshow or msmf)
+    cam_cfg = cfg.get("camera") if isinstance(cfg.get("camera"), dict) else {}
+    cam_api = cam_cfg.get("api", "v4l2")
+    if cam_api not in ("v4l2", "dshow", "msmf"):
+        errors.append(f"camera.api invalid: {cam_api!r} (allowed: 'v4l2', 'dshow', 'msmf')")
+
     # 2. Ports
     for section in ("mqtt", "uplink", "backend"):
         sec = cfg.get(section)

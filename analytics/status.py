@@ -2,9 +2,10 @@
 
 import json
 import logging
-import os
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional, Sequence
+
+from system_monitor.fileutil import replace_file
 
 from .lines import LineCounter
 from .tracker import Track
@@ -81,7 +82,7 @@ def write_analytics_status(path: Path, payload: Dict[str, Any]) -> bool:
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, target)
+        replace_file(tmp, target)
         return True
     except OSError as exc:
         logger.warning("Failed to write analytics status %s: %s", target, exc)

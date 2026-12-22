@@ -24,4 +24,4 @@ jobs:
       - name: Validate configuration
         run: python scripts/check_config.py
       - name: Run unit and integration tests
-        run: python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week*.py
+        run: python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week*.py tests/test_pc_version.py

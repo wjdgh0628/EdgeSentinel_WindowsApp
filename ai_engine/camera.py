@@ -20,8 +20,16 @@ def decode_fourcc(fourcc_val: float) -> str:
     return text.strip() or "UNKNOWN"
 
 
+# camera.api values. V4L2 is Linux only; DSHOW and MSMF are Windows only.
+CAMERA_APIS = {
+    "v4l2": cv2.CAP_V4L2,
+    "dshow": cv2.CAP_DSHOW,
+    "msmf": cv2.CAP_MSMF,
+}
+
+
 class CameraManager:
-    """Manages V4L2 USB camera lifecycle, config verification, capture, and reconnection."""
+    """Manages webcam lifecycle, config verification, capture, and reconnection."""
 
     def __init__(
         self,
@@ -32,8 +40,13 @@ class CameraManager:
         fps: int = 30,
         reconnect_interval_sec: float = 3.0,
         max_consecutive_failures: int = 10,
+        api: str = "v4l2",
     ) -> None:
         self.device_index = int(device_index)
+        self.api = str(api).lower()
+        if self.api not in CAMERA_APIS:
+            raise ValueError(f"Unknown camera.api {api!r} (allowed: {', '.join(CAMERA_APIS)})")
+        self.device_name = f"/dev/video{self.device_index}" if self.api == "v4l2" else f"camera {self.device_index}"
         self.width = int(width)
         self.height = int(height)
         self.fourcc = str(fourcc)
@@ -50,9 +63,9 @@ class CameraManager:
 
     def open(self) -> bool:
         self.release()
-        cap = cv2.VideoCapture(self.device_index, cv2.CAP_V4L2)
+        cap = cv2.VideoCapture(self.device_index, CAMERA_APIS[self.api])
         if not cap.isOpened():
-            logger.error("Failed to open camera device /dev/video%d", self.device_index)
+            logger.error("Failed to open camera device %s", self.device_name)
             cap.release()
             return False
 
@@ -75,8 +88,8 @@ class CameraManager:
         }
 
         logger.info(
-            "Camera /dev/video%d opened (requested=%dx%d @ %d fps %s | actual=%dx%d @ %.2f fps %s)",
-            self.device_index,
+            "Camera %s opened (requested=%dx%d @ %d fps %s | actual=%dx%d @ %.2f fps %s)",
+            self.device_name,
             self.width,
             self.height,
             self.fps,
@@ -95,7 +108,7 @@ class CameraManager:
         if self.fourcc and actual_fourcc != "UNKNOWN" and actual_fourcc != self.fourcc:
             mismatches.append(f"fourcc requested={self.fourcc} actual={actual_fourcc}")
         if mismatches:
-            logger.warning("Camera setting mismatch on /dev/video%d: %s", self.device_index, "; ".join(mismatches))
+            logger.warning("Camera setting mismatch on %s: %s", self.device_name, "; ".join(mismatches))
 
         self._cap = cap
         self._consecutive_failures = 0
@@ -156,7 +169,7 @@ class CameraManager:
         if self._cap is not None:
             try:
                 self._cap.release()
-                logger.info("Camera /dev/video%d released", self.device_index)
+                logger.info("Camera %s released", self.device_name)
             except Exception as exc:
                 logger.warning("Error releasing camera: %s", exc)
             finally:
