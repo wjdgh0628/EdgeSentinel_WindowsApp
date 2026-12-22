@@ -199,3 +199,8 @@ sudo systemctl start edgesentinel-ai
 python3 scripts/replay_check.py --summary /tmp/vtest/summary.json --expect config/replay_vtest.expect.yaml
 rm -rf /tmp/vtest
 ```
+
+## 한계 및 개선 과제
+
+- **원거리 소형 객체 탐지 끊김과 ID 분할**: DX-M1 INT8 양자화 모델은 화면에서 작은 사람(높이 약 80px 이하)의 탐지가 프레임 간 자주 끊기며, 이로 인해 같은 보행자가 여러 트랙 ID로 분할될 수 있습니다. `analytics.tracker.max_missed_sec`와 `max_center_dist_ratio` 조정으로 상당 부분 완화할 수 있으나(`vtest.avi` 기준 `person_detected` 123 → 73건, 약 41% 감소), 완전히 없애려면 모델·입력 해상도 쪽 개선이 필요합니다(8주차 이후 과제).
+- **오프라인 추적 튜닝**: `ai_engine/main.py --source ... --dump-detections <path.jsonl>`로 NPU 탐지 결과를 한 번만 저장해 두면, `scripts/tune_tracker.py --dets <path.jsonl> --config <yaml> --grid`로 NPU·DB·스냅샷 없이 수 초 만에 파라미터 조합을 비교할 수 있습니다.

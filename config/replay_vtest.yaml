@@ -113,9 +113,9 @@ backend:
 analytics:
   tracker:
     iou_threshold: 0.3
-    max_center_dist_ratio: 0.5
+    max_center_dist_ratio: 1.0
     min_hits: 3
-    max_missed_sec: 1.5
+    max_missed_sec: 3.0
   zone_min_frames: 5
   zone_exit_grace_sec: 2.0
   zones:

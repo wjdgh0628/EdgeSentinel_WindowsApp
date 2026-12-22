@@ -178,3 +178,44 @@
 
 #### 남은 오차 원인
 - 광장 중앙 가로등 기둥과 다수 보행자 교차 구간에서 일시적 가림(occlusion)으로 IoU 트래커 ID가 분할·전환되는 경우가 남아 있어 `plaza.enter`와 `tracks_created`가 실제 고유 보행자 수보다 다소 높게 집계됩니다. (`max_missed_sec=1.5`, `zone_min_frames=5` 조정으로 1차 대비 트랙 19건·진입 13건 감소, 10초 체류 2건 정상 포착).
+
+## 추적 파라미터 조정 (vtest 기준)
+
+### 1) 탐지 덤프 & 오프라인 튜닝 도구
+- `ai_engine/main.py --dump-detections PATH` 추가 (`{"i", "t", "w", "h", "dets"}` JSONL 출력).
+- DX-M1 NPU 탐지 결과 저장: `data/clips/vtest_dets_yolo26n_w3.jsonl` (795줄, 632KB, `.gitignore` 대상, Day 5 통합·회귀 비교용으로 보관).
+- `scripts/tune_tracker.py --dets ... --config ... [--grid]` 구현 (NPU·DB·스냅샷 없이 `FramePipeline` 실행, 24조합 그리드 탐색).
+- 단위 테스트: `tests/test_week7_replay.py`에 `test_09_dump_detections_and_tune_tracker_parity` 추가 → 전체 **223건 실행, 222건 통과, 1건 skip** (`playwright` 미설치).
+
+### 2) 눈으로 센 기대값 (`config/replay_vtest.expect.yaml`, 2026-12-22)
+2초 간격 40장 키프레임 시트로 `vtest.avi`(79.5초)를 직접 확인해 기대값을 재작성했습니다.
+- `lines.walkway.in`: `4~6` (0s 시작 프레임 선 위 1명, 38~42s 상단 경계 1명 애매)
+- `lines.walkway.out`: `7~9` (30~32s 겹침 구간 애매)
+- `zones.plaza.enter`: `28~36`
+- `zones.plaza.dwell`: `0~2` (대부분 4~7초 통과, 38~46s 상단 경계 1명 애매)
+- `events.person_detected`: `35~45` (화면 끝단 잠깐 등장 보행자 포함)
+
+### 3) 그리드 탐색 상위 5개 (`scripts/tune_tracker.py --grid`, 총 24조합)
+| 순위 | `max_missed_sec` | `max_center_dist_ratio` | `min_hits` | `tracks` | `person_detected` | `walkway (in/out)` | `plaza (ent/dwl/ext)` |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **1 (선택)** | **3.0** | **1.00** | **3** | **106** | **73** | **4 / 9** | **44 / 6 / 40** |
+| 2 | 3.0 | 1.00 | 2 | 106 | 74 | 4 / 9 | 44 / 6 / 40 |
+| 3 | 2.0 | 1.00 | 3 | 125 | 85 | 4 / 9 | 48 / 3 / 44 |
+| 4 | 3.0 | 0.75 | 3 | 121 | 82 | 3 / 8 | 46 / 8 / 42 |
+| 5 | 1.5 | 1.00 | 3 | 139 | 93 | 5 / 8 | 46 / 3 / 42 |
+
+### 4) 선택한 값 & 조정 전후 비교
+- **재생 설정 (`config/replay_vtest.yaml`)**: `max_missed_sec: 3.0`, `max_center_dist_ratio: 1.0`, `min_hits: 3`
+  - 조정 전(`1.5 / 0.5 / 3`) 대비: `tracks_created` `184 → 106`(-42.4%), `person_detected` `123 → 73`(-40.7%), `plaza.enter` `55 → 44`(-20.0%), `walkway` `5/7 → 4/9`.
+- **운영 설정 (`config/config.yaml`)**: `max_missed_sec`만 `1.0 → 2.0`으로 상향 (`max_center_dist_ratio: 0.5` 유지). 운영 카메라는 1280×720 / ~14fps 근접 화각이므로 `max_center_dist_ratio` 확대 시 교차 ID 스왑 위험을 피하고, 가림 유지 시간만 보수적으로 2.0초로 늘림.
+
+### 5) 새 기대값 기준 `replay_check.py` 결과 (종료 코드 1, OVERALL: FAIL)
+| 지표 | 실제 (조정 후) | 기대 (육안) | 판정 |
+| --- | :---: | :---: | :---: |
+| `lines.walkway.in` | 4 | `[4..6]` | **PASS** |
+| `lines.walkway.out` | 9 | `[7..9]` | **PASS** |
+| `zones.plaza.enter` | 44 | `[28..36]` | **FAIL** |
+| `zones.plaza.dwell` | 6 | `[0..2]` | **FAIL** |
+| `events.person_detected` | 73 | `[35..45]` | **FAIL** |
+
+- **원인**: 라인 `in/out`은 모두 육안 기대 범위에 들어왔으나, DX-M1 INT8 모델의 원거리 소형 보행자(≤80px) 탐지 끊김으로 인해 `person_detected`와 `plaza.enter`가 실제보다 높게 남고, `max_missed_sec=3.0`에서 혼잡 구간 인접 보행자가 같은 트랙으로 이어지며 `plaza.dwell`이 6건으로 증가함. 완전한 해소는 모델·해상도 개선(8주차 이후 과제)이 필요.

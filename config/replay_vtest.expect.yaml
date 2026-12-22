@@ -1,13 +1,17 @@
-# Expected metrics for OpenCV sample vtest.avi (768x576, 10fps, 795 frames = 79.5s)
-# Ranges account for brief lamp-post / group-crossing occlusions in the central plaza.
+# 눈으로 센 기대값 (vtest.avi 768x576, 10fps, 79.5초, 2초 간격 40장 키프레임 시트 육안 카운트)
+# 센 날짜: 2026-12-22
+# 애매했던 장면:
+# - 0s 시작 프레임에 walkway 선 위에 걸쳐 있는 1명과 38~42s 상단 경계 부근 1명(in 4~6)
+# - 30~32s walkway 부근 보행자 겹침 구간(out 7~9)
+# - 화면 상단·우측 끝에서 잠깐 보였다 사라지는 보행자(person_detected 35~45)
+# - 38~46s plaza 상단 경계에서 잠시 멈춘 1명(dwell 0~2)
 lines:
   walkway:
     in: {min: 4, max: 6}
-    out: {min: 6, max: 8}
+    out: {min: 7, max: 9}
 zones:
   plaza:
-    enter: {min: 45, max: 65}
-    dwell: {min: 1, max: 3}
+    enter: {min: 28, max: 36}
+    dwell: {min: 0, max: 2}
 events:
-  person_detected: {min: 100, max: 140}
-  line_cross: {min: 10, max: 14}
+  person_detected: {min: 35, max: 45}

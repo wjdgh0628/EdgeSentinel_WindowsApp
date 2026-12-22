@@ -355,5 +355,39 @@ class TestWeek7RemoteTools(unittest.TestCase):
             self.assertEqual(summary["events"].get("person_detected"), 2)
 
 
+    def test_09_dump_detections_and_tune_tracker_parity(self):
+        from scripts.tune_tracker import load_detections_jsonl, run_from_dump, run_grid
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            video = _make_dummy_mp4(root / "clip.mp4", width=64, height=36, fps=15.0, frames=60)
+            cfg = self._base_cfg()
+            seq = {}
+            for i in range(60):
+                cx = 8 + i * 0.8
+                seq[i] = [{"class_name": "person", "confidence": 0.88, "bbox": [cx - 4, 12, cx + 4, 24]}]
+
+            dump_path = root / "dets.jsonl"
+            summary = run_replay(
+                video, root / "out", cfg, FakeDetector(seq), source_fps=15.0, dump_detections=dump_path
+            )
+            self.assertTrue(dump_path.is_file())
+            records = load_detections_jsonl(dump_path)
+            self.assertEqual(len(records), 60)
+            self.assertEqual(records[0]["i"], 0)
+            self.assertAlmostEqual(records[0]["t"], 0.0, places=4)
+            self.assertIsInstance(records[0]["dets"], list)
+            self.assertEqual(records[0]["dets"][0]["class_name"], "person")
+
+            tuned = run_from_dump(records, cfg)
+            self.assertEqual(tuned["frames"], summary["frames"])
+            self.assertEqual(tuned["tracks_created"], summary["tracks_created"])
+            self.assertEqual(tuned["events"], summary["events"])
+            self.assertEqual(tuned["lines"], summary["lines"])
+            self.assertEqual(tuned["zones"], summary["zones"])
+
+            grid_rows = run_grid(records, cfg)
+            self.assertEqual(len(grid_rows), 24)
+
 if __name__ == "__main__":
     unittest.main()

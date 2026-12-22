@@ -159,6 +159,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--save-video", action="store_true", help="Save annotated.mp4 in out-dir during replay")
     parser.add_argument("--start-time", type=str, default=None, help="Override replay start KST ISO timestamp")
     parser.add_argument("--force", action="store_true", help="Allow replay even if live ai_engine heartbeat PID is running")
+    parser.add_argument("--dump-detections", type=str, default=None, help="Write per-frame detections JSONL during replay")
     return parser.parse_args()
 
 
@@ -209,6 +210,7 @@ def main() -> int:
                 realtime=args.realtime,
                 save_video=args.save_video,
                 start_dt=start_dt_r,
+                dump_detections=Path(args.dump_detections) if args.dump_detections else None,
             )
         finally:
             detector_r.close()

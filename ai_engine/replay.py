@@ -44,6 +44,7 @@ def run_replay(
     realtime: bool = False,
     save_video: bool = False,
     start_dt: Optional[datetime] = None,
+    dump_detections: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Run full tracking/zone/line/event pipeline on a video file inside out_dir only."""
     out_root = Path(out_dir)
@@ -107,6 +108,11 @@ def run_replay(
     zones_counts: Dict[str, Dict[str, int]] = {
         z.id: {"enter": 0, "dwell": 0, "exit": 0} for z in pipeline.zones_cfg
     }
+    dump_fp = None
+    if dump_detections is not None:
+        dp = Path(dump_detections)
+        dp.parent.mkdir(parents=True, exist_ok=True)
+        dump_fp = dp.open("w", encoding="utf-8")
 
     try:
         while True:
@@ -122,6 +128,23 @@ def run_replay(
                     time.sleep(sleep_s)
 
             detections = detector.detect(frame)
+            if dump_fp is not None:
+                oh_d, ow_d = frame.shape[:2]
+                clean_dets = [
+                    {
+                        "class_name": str(d["class_name"]),
+                        "confidence": round(float(d["confidence"]), 4),
+                        "bbox": [round(float(x), 2) for x in d["bbox"]],
+                    }
+                    for d in detections
+                ]
+                dump_fp.write(
+                    json.dumps(
+                        {"i": frame_count, "t": round(now_vid, 4), "w": int(ow_d), "h": int(oh_d), "dets": clean_dets},
+                        ensure_ascii=False,
+                    )
+                    + "\n"
+                )
             infer_ms = float(getattr(detector, "last_inference_ms", 0.0))
             total_infer_ms += infer_ms
             frame_count += 1
@@ -182,6 +205,8 @@ def run_replay(
                 write_analytics_status(out_root / "analytics.json", an_payload)
                 last_status_t = now_vid
     finally:
+        if dump_fp is not None:
+            dump_fp.close()
         if writer is not None:
             writer.release()
         src.release()

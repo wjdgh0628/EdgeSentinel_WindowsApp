@@ -107,7 +107,7 @@ analytics:
     iou_threshold: 0.3
     max_center_dist_ratio: 0.5
     min_hits: 3
-    max_missed_sec: 1.0
+    max_missed_sec: 2.0
   zone_min_frames: 3
   zone_exit_grace_sec: 2.0
   zones:
