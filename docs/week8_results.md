@@ -78,8 +78,13 @@ PC 확인의 한계: 이 PC에는 Python 3.15와 3.9만 있어 고정 버전을 
 | `demo_tracking.gif` | vtest 주석 영상 7초, 640×480, 8fps, 3.07MB |
 
 - GIF는 계획과 달리 NPU로 다시 추론하지 않고, 저장된 DX-M1 탐지 기록(`tests/fixtures/vtest_dets_yolo26n_w3.jsonl`)으로 만듦. AI 서비스를 멈추지 않아도 되기 때문. 재생 수치는 회귀 테스트 값과 같음(`walkway in 4 / out 9`, `person_detected 73`).
-- `dashboard_live.png`의 센서 `stale`(29개 중 28개 무응답)은 지난 시험에서 남은 센서 때문임. 삭제는 승인 전이라 하지 않음.
+- `dashboard_live.png`는 시험용 센서를 정리한 뒤(14:51) 다시 캡처함. 처음 캡처에는 응답 없는 센서 28개가 표시됐음.
 - 영상 출처: OpenCV 샘플 `vtest.avi`.
 
-### 4) 테스트
+### 4) 시험용 센서 정리 (14:50)
+- 운영 DB에 남아 있던 시험용 센서 29개(`env-*` 28개, 오늘 시연한 `demo-*` 1개)를 승인받아 삭제함. 삭제 전에 Orange Pi에서 실제 센서 장치, 외부 MQTT 접속, 전송 프로그램이 없는 것을 확인함(GPIO 직결 센서와 꺼져 있는 센서는 확인할 수 없음).
+- 순서: 게이트웨이 중지 → DB 백업(`data/backups/edgesentinel-20261222-145056.db`) → `sensor_readings` 2,270건과 `sensor_alert_state` 9건을 한 트랜잭션으로 삭제 → 게이트웨이 시작. `events`의 센서 이벤트 34건은 유지.
+- 확인: DB와 백업 모두 `integrity_check` `ok`, `overall=ok`, 경고 없음, 서비스 5종 `active`.
+
+### 5) 테스트
 Orange Pi(Python 3.10.12): 244건 실행, 243 통과, 1 skip(Playwright).
