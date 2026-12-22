@@ -1,0 +1,160 @@
+device_id: orangepi-01
+camera:
+  id: cam-01
+  device_index: 0
+  width: 1280
+  height: 720
+  fourcc: MJPG
+  fps: 30
+  reconnect_interval_sec: 3.0
+  max_consecutive_failures: 10
+detector:
+  backend: deepx
+  model_path: /home/orangepi/models/yolo26n_w3_deepx_model
+  confidence: 0.25
+  image_size: 640
+  require_npu: true
+  target_classes: null
+events:
+  mode: track
+  min_confidence: 0.5
+  classes:
+  - person
+  - bicycle
+  - car
+  class_thresholds:
+    person: 0.5
+    bicycle: 0.45
+    car: 0.45
+  cooldown_sec: 10.0
+  iou_threshold: 0.3
+  topic: edgesentinel/ai/event
+  resend_interval_sec: 5.0
+storage:
+  db_path: data/edgesentinel.db
+  snapshot_dir: data/events
+  jpeg_quality: 90
+  busy_timeout_sec: 5.0
+  event_retention_days: 30
+  snapshot_retention_days: 7
+  snapshot_max_total_mb: 2000
+  db_warn_mb: 1024
+  annotate_snapshots: true
+mqtt:
+  enabled: true
+  host: 127.0.0.1
+  port: 1883
+  client_id: edgesentinel-ai-engine
+  detection_topic: edgesentinel/ai/detection
+  connect_retry_interval_sec: 3.0
+  connect_max_retries: 0
+  continue_without_mqtt: true
+  qos: 1
+  publish_empty: false
+  min_publish_interval_sec: 0.5
+display:
+  show_window: false
+  window_name: EdgeSentinel - DX-M1
+logging:
+  level: INFO
+  file: logs/edgesentinel.log
+  max_bytes: 10485760
+  backup_count: 5
+uplink:
+  enabled: false
+  host: 192.168.0.10
+  port: 1883
+  client_id: edgesentinel-uplink-orangepi-01
+  topic_prefix: edgesentinel/{device_id}
+  batch_size: 20
+  max_per_sec: 10
+  ack_timeout_sec: 30
+  poll_interval_sec: 1.0
+  username: null
+  password_env: EDGESENTINEL_UPLINK_PASSWORD
+  tls: false
+  ca_certs: null
+  max_backlog_age_hours: 72
+sensors:
+  enabled: true
+  topic: edgesentinel/sensor/+/data
+  stale_sec: 60
+  retention_days: 30
+  max_clock_skew_sec: 300
+  allowed_types:
+    temperature:
+      unit: C
+      min: -40
+      max: 125
+    humidity:
+      unit: '%'
+      min: 0
+      max: 100
+  rules:
+  - type: temperature
+    op: '>'
+    value: 40
+    hysteresis: 1.0
+    cooldown_sec: 60
+    repeat_sec: 0
+  - type: humidity
+    op: '>'
+    value: 85
+    hysteresis: 3.0
+    cooldown_sec: 60
+    repeat_sec: 0
+backend:
+  host: 127.0.0.1
+  port: 8000
+  token_env: EDGESENTINEL_BACKEND_TOKEN
+  shm_dir: /dev/shm/edgesentinel
+  status_stale_sec: 30
+  max_page_size: 200
+analytics:
+  tracker:
+    iou_threshold: 0.3
+    max_center_dist_ratio: 0.5
+    min_hits: 3
+    max_missed_sec: 1.5
+  zone_min_frames: 5
+  zone_exit_grace_sec: 2.0
+  zones:
+  - id: plaza
+    name: 광장 중앙
+    polygon:
+    - - 0.4
+      - 0.35
+    - - 0.75
+      - 0.35
+    - - 0.75
+      - 0.65
+    - - 0.4
+      - 0.65
+    classes:
+    - person
+    enter_event: true
+    dwell_sec: 10
+    exit_event: true
+  line_rearm_sec: 2.0
+  line_max_gap_sec: 0.5
+  line_hysteresis: 0.02
+  line_snapshots: false
+  status_interval_sec: 1.0
+  lines:
+  - id: walkway
+    name: 보행로
+    points:
+    - - 0.35
+      - 0.28
+    - - 0.35
+      - 0.75
+    in_point:
+    - 0.6
+    - 0.5
+    classes:
+    - person
+  preview:
+    enabled: true
+    interval_sec: 2.0
+    width: 640
+    jpeg_quality: 70

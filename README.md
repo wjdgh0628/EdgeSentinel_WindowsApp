@@ -46,7 +46,7 @@ EdgeSentinel/
 ├── deploy/                # 서비스 5종 + backup.{service,timer}, mosquitto/, journald/
 ├── config/config.yaml     # 단일 설정 파일
 ├── scripts/               # install.sh, check_config.py, backup_db.py, sensor_user.sh, sim_sensor.py, show_status.py 등
-├── tests/                 # 단위·통합 테스트(220개) + 실기기 통합 테스트(2개)
+├── tests/                 # 단위·통합 테스트(222개) + 실기기 통합 테스트(2개)
 ├── docs/                  # operations.md, security.md, api.md, mqtt_topics.md, model_card.md, week2~7_results.md
 └── requirements.txt
 ```

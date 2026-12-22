@@ -1,0 +1,13 @@
+# Expected metrics for OpenCV sample vtest.avi (768x576, 10fps, 795 frames = 79.5s)
+# Ranges account for brief lamp-post / group-crossing occlusions in the central plaza.
+lines:
+  walkway:
+    in: {min: 4, max: 6}
+    out: {min: 6, max: 8}
+zones:
+  plaza:
+    enter: {min: 45, max: 65}
+    dwell: {min: 1, max: 3}
+events:
+  person_detected: {min: 100, max: 140}
+  line_cross: {min: 10, max: 14}

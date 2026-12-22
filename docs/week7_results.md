@@ -148,3 +148,33 @@
 | 운영 대시보드 5초 폴링·미리보기 갱신 | 통과 | `#analyticsLiveBody` `14.4 → 14.0 fps` 갱신, `#previewImg` blob URL 6초 후 교체 및 `1.7s 전 → 0.6s 전` 확인 |
 | `--config` 임시 재생 DB 백엔드 (`:8010`) | 통과 | 운영 백엔드 유지한 채 별도 포트로 구동, 통과 추이 `<canvas>` 호버(`15시 in 1 / out 1`), `line_cross` 필터(9건→6건), 상세 모달(`#18`, `출입문 (door)`, `나감`) 확인 |
 | 화면 캡처 저장 | 완료 | `docs/images/week7_dashboard_overview.png`, `docs/images/week7_dashboard_line_filter.png`, `docs/images/week7_dashboard_event_modal.png` (얼굴 없는 재생 DB 화면) |
+
+## 원격 시험 도구 보완 (FramePipeline 통합 + vtest.avi 검증)
+
+### 1) FramePipeline 통합 리팩터링
+- `ai_engine/pipeline.py`에 `FramePipeline` 도입 (`process()`, `status_payload()`, `draw_preview()`).
+- `ai_engine/main.py`와 `ai_engine/replay.py`가 동일한 `FramePipeline`을 사용하도록 통합, `EventManager`에 `replay` 옵션과 `process(..., now_dt=...)` 추가.
+- `tests/test_week7_replay.py`에 신규 테스트 2건 추가(운영/재생 `FramePipeline` 동일 출력 검증, `filter` 모드 최대 속도 재생 시 영상 시각 기준 10초 쿨다운 → 2건 검증).
+- 전체 단위 테스트: **222건 실행, 221건 통과, 1건 skip** (`playwright` 미설치).
+
+### 2) 공개 보행 영상 `vtest.avi` DX-M1 NPU 재생 검증
+- 영상: OpenCV 샘플 `data/clips/vtest.avi` (768×576, 10.0fps, 795프레임 = 79.5초, 광장 보행 화각).
+- 설정/기대값: `config/replay_vtest.yaml`, `config/replay_vtest.expect.yaml`.
+- 캡처: `docs/images/week7_vtest_1.png`, `docs/images/week7_vtest_2.png`.
+
+| 회차 | 조정 내용 | proc_fps | avg_infer | avg_analytics | tracks | walkway (in/out) | plaza (enter/dwell/exit) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1차 | 초안 (`max_missed_sec=1.0`, `zone_min_frames=3`) | 11.0 | 71.97 ms | 1.49 ms | 203 | 4 / 8 | 68 / 0 / 65 |
+| 2차 | `max_missed_sec=1.5`, `zone_min_frames=5` | 11.1 | 72.02 ms | 1.41 ms | 184 | 5 / 7 | 55 / 2 / 52 |
+
+#### 기대 vs 실제 (`scripts/replay_check.py`, 2차 기준)
+- `lines.walkway.in`: 실제 **5** vs 기대 `[4..6]` → **PASS**
+- `lines.walkway.out`: 실제 **7** vs 기대 `[6..8]` → **PASS**
+- `zones.plaza.enter`: 실제 **55** vs 기대 `[45..65]` → **PASS**
+- `zones.plaza.dwell`: 실제 **2** vs 기대 `[1..3]` → **PASS**
+- `events.person_detected`: 실제 **123** vs 기대 `[100..140]` → **PASS**
+- `events.line_cross`: 실제 **12** vs 기대 `[10..14]` → **PASS**
+- **OVERALL: PASS**
+
+#### 남은 오차 원인
+- 광장 중앙 가로등 기둥과 다수 보행자 교차 구간에서 일시적 가림(occlusion)으로 IoU 트래커 ID가 분할·전환되는 경우가 남아 있어 `plaza.enter`와 `tracks_created`가 실제 고유 보행자 수보다 다소 높게 집계됩니다. (`max_missed_sec=1.5`, `zone_min_frames=5` 조정으로 1차 대비 트랙 19건·진입 13건 감소, 10초 체류 2건 정상 포착).

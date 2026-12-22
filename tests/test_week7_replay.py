@@ -269,5 +269,91 @@ class TestWeek7RemoteTools(unittest.TestCase):
             self.assertEqual(replay_check_main(["--summary", str(sum_p), "--expect", str(exp_p)]), 1)
 
 
+    def test_07_live_and_replay_frame_pipeline_identical(self):
+        from ai_engine.pipeline import FramePipeline
+        from database.event_repository import EventRepository
+        from event_manager.snapshot_manager import SnapshotManager
+
+        cfg = self._base_cfg()
+        frames = [np.zeros((36, 64, 3), dtype=np.uint8) for _ in range(30)]
+        dets_seq = {}
+        for i in range(30):
+            cx = 10 + i * 1.5
+            dets_seq[i] = [{"class_name": "person", "confidence": 0.88, "bbox": [cx - 4, 12, cx + 4, 24]}]
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            def _run_mode(replay_flag: bool):
+                sub = root / ("replay_p" if replay_flag else "live_p")
+                sub.mkdir(parents=True, exist_ok=True)
+                repo = EventRepository(sub / "test.db")
+                snaps = SnapshotManager(sub, "snaps")
+                sent = []
+
+                class _FakePub:
+                    def send(self, ev):
+                        sent.append(ev.event_id)
+
+                now_box = [0.0]
+                pipe = FramePipeline(
+                    cfg=cfg,
+                    camera_id="replay" if replay_flag else "cam-01",
+                    repo=repo,
+                    snapshots=snaps,
+                    publisher=None if replay_flag else _FakePub(),
+                    clock=lambda: now_box[0],
+                    replay=replay_flag,
+                )
+                t0 = datetime(2026, 12, 22, 9, 0, 0, tzinfo=KST)
+                out = []
+                for idx_f, fr in enumerate(frames):
+                    now_box[0] = idx_f / 15.0
+                    evs = pipe.process(
+                        fr, dets_seq[idx_f], 2.0,
+                        now_mono=now_box[0],
+                        now_dt=t0 + timedelta(seconds=now_box[0]),
+                    )
+                    out.extend(evs)
+                return out, sent
+
+            live_evs, live_sent = _run_mode(False)
+            replay_evs, replay_sent = _run_mode(True)
+
+            self.assertGreaterEqual(len(live_evs), 2)
+            self.assertEqual(len(live_sent), len(live_evs))
+            self.assertEqual(len(replay_sent), 0)
+            self.assertEqual([e.event_type for e in live_evs], [e.event_type for e in replay_evs])
+            for le, re_ in zip(live_evs, replay_evs):
+                self.assertEqual(le.class_name, re_.class_name)
+                self.assertEqual(re_.camera_id, "replay")
+                self.assertTrue((re_.details or {}).get("replay"))
+                r_det = {k: v for k, v in (re_.details or {}).items() if k != "replay"}
+                self.assertEqual(le.details or {}, r_det)
+
+    def test_08_filter_mode_replay_uses_video_clock_for_cooldown(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            video = _make_dummy_mp4(root / "filter_cooldown.mp4", fps=15.0, frames=315)
+            cfg = self._base_cfg()
+            cfg["events"]["mode"] = "filter"
+            cfg["events"]["cooldown_sec"] = 10.0
+
+            seq = {}
+            det = [{"class_name": "person", "confidence": 0.90, "bbox": [24, 12, 40, 26]}]
+            for f in range(0, 45):
+                seq[f] = det
+            for f in range(270, 315):
+                seq[f] = det
+
+            out_dir = root / "out_filter"
+            t0 = time.monotonic()
+            summary = run_replay(video, out_dir, cfg, FakeDetector(seq), source_fps=15.0)
+            wall = time.monotonic() - t0
+            self.assertLess(wall, 5.0)
+            self.assertEqual(summary["mode"], "filter")
+            self.assertEqual(summary["events"].get("person_detected"), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -19,7 +19,8 @@ if str(PROJECT_ROOT) not in sys.path:
 from ai_engine.camera import CameraManager
 from ai_engine.detector import Detection
 from ai_engine.npu_adapter import NpuDetector
-from ai_engine.overlay import draw_preview_frame, write_preview_atomic
+from ai_engine.overlay import write_preview_atomic
+from ai_engine.pipeline import FramePipeline
 from ai_engine.replay import check_live_ai_running, run_replay
 from analytics.tracker import IouTracker
 from analytics.lines import LineCounter, load_lines
@@ -301,10 +302,6 @@ def main() -> int:
         return 2
 
     an_cfg = cfg.get("analytics") if isinstance(cfg.get("analytics"), dict) else {}
-    tr_cfg = an_cfg.get("tracker") if isinstance(an_cfg.get("tracker"), dict) else {}
-    zones_cfg = load_zones(an_cfg.get("zones"))
-    lines_cfg = load_lines(an_cfg.get("lines"))
-    line_snapshots = bool(an_cfg.get("line_snapshots", False))
     status_interval_sec = float(an_cfg.get("status_interval_sec", 1.0))
     analytics_shm_path = Path("/dev/shm/edgesentinel/analytics.json")
     preview_shm_path = Path("/dev/shm/edgesentinel/preview.jpg")
@@ -313,45 +310,7 @@ def main() -> int:
     preview_interval_sec = float(pv_cfg.get("interval_sec", 2.0))
     preview_width = int(pv_cfg.get("width", 640))
     preview_quality = int(pv_cfg.get("jpeg_quality", 70))
-    line_hyst_val = float(an_cfg.get("line_hysteresis", 0.02))
-    tracker: Optional[IouTracker] = None
-    zone_monitor: Optional[ZoneMonitor] = None
-    line_counter: Optional[LineCounter] = None
-    if event_mode == "track":
-        tracker = IouTracker(
-            iou_threshold=float(tr_cfg.get("iou_threshold", 0.3)),
-            max_center_dist_ratio=float(tr_cfg.get("max_center_dist_ratio", 0.5)),
-            min_hits=int(tr_cfg.get("min_hits", 3)),
-            max_missed_sec=float(tr_cfg.get("max_missed_sec", 1.0)),
-        )
-        if zones_cfg:
-            zone_monitor = ZoneMonitor(
-                zones_cfg,
-                default_classes=ev_cfg.get("classes"),
-                min_frames=int(an_cfg.get("zone_min_frames", 3)),
-                exit_grace_sec=float(an_cfg.get("zone_exit_grace_sec", 2.0)),
-            )
-        if lines_cfg:
-            line_counter = LineCounter(
-                lines_cfg,
-                default_classes=ev_cfg.get("classes"),
-                rearm_sec=float(an_cfg.get("line_rearm_sec", 2.0)),
-                max_gap_sec=float(an_cfg.get("line_max_gap_sec", 0.5)),
-                hysteresis=float(an_cfg.get("line_hysteresis", 0.02)),
-            )
-    else:
-        if zones_cfg:
-            logger.warning("events.mode='filter' ignores %d configured analytics.zones", len(zones_cfg))
-        if lines_cfg:
-            logger.warning("events.mode='filter' ignores %d configured analytics.lines", len(lines_cfg))
 
-    events = EventManager(
-        cam_cfg.get("id", "cam-01"),
-        EventFilter(ev_cfg.get("cooldown_sec", 10.0), ev_cfg.get("iou_threshold", 0.3)),
-        ev_cfg.get("min_confidence", 0.5),
-        ev_cfg.get("classes"),
-        ev_cfg.get("class_thresholds"),
-    )
     snapshots = SnapshotManager(
         PROJECT_ROOT,
         st_cfg.get("snapshot_dir", "data/events"),
@@ -371,6 +330,21 @@ def main() -> int:
             ev_cfg.get("topic", "edgesentinel/ai/event"),
             device_id,
         )
+
+    pipeline = FramePipeline(
+        cfg=cfg,
+        camera_id=cam_cfg.get("id", "cam-01"),
+        repo=repo,
+        snapshots=snapshots,
+        publisher=publisher,
+        spool=spool,
+        replay=False,
+    )
+    if pipeline.event_mode != "track":
+        if pipeline.zones_cfg:
+            logger.warning("events.mode='filter' ignores %d configured analytics.zones", len(pipeline.zones_cfg))
+        if pipeline.lines_cfg:
+            logger.warning("events.mode='filter' ignores %d configured analytics.lines", len(pipeline.lines_cfg))
 
     frame_count = 0
     error_count = 0
@@ -470,54 +444,25 @@ def main() -> int:
                     break
                 npu_verified = True
 
-            confirmed_tracks = []
-            frame_an_ms = 0.0
-            if tracker is not None:
-                t0_an = time.perf_counter()
-                confirmed_tracks = tracker.update(detections, now=last_frame)
-                removed_tracks = tracker.removed()
-                new_events = events.process_tracks(
-                    confirmed_tracks,
-                    detector.last_inference_ms,
-                    now_mono=last_frame,
-                )
-                if zone_monitor is not None or line_counter is not None:
-                    eligible_tracks = [
-                        tr for tr in confirmed_tracks if tr.best_confidence >= events.threshold_for(tr.class_name)
-                    ]
-                    fsize = (frame.shape[1], frame.shape[0])
-                    if zone_monitor is not None:
-                        z_events = zone_monitor.update(eligible_tracks, removed_tracks, fsize, now=last_frame)
-                        if z_events:
-                            new_events.extend(events.zone_events_to_events(z_events, detector.last_inference_ms))
-                    if line_counter is not None:
-                        l_events = line_counter.update(eligible_tracks, fsize, now=last_frame)
-                        if l_events:
-                            new_events.extend(events.line_events_to_events(l_events, detector.last_inference_ms))
-                frame_an_ms = (time.perf_counter() - t0_an) * 1000.0
-                total_analytics_ms += frame_an_ms
-            else:
-                new_events = events.process(detections, detector.last_inference_ms)
-
+            pipeline.process(
+                frame=frame,
+                detections=detections,
+                inference_ms=detector.last_inference_ms,
+                now_mono=last_frame,
+                now_dt=datetime.now(KST),
+            )
             win_frames += 1
             win_infer_ms += detector.last_inference_ms
-            win_analytics_ms += frame_an_ms
+            win_analytics_ms += pipeline.last_analytics_ms
 
             if preview_enabled and (last_frame - last_preview_write) >= preview_interval_sec:
                 t0_pv = time.perf_counter()
-                pv_ov = {
-                    "zones": zones_cfg if event_mode == "track" else [],
-                    "lines": lines_cfg if event_mode == "track" else [],
-                    "tracks": confirmed_tracks if event_mode == "track" else detections,
-                }
                 cur_fps = win_frames / max(0.001, last_frame - win_start_mono)
-                pv_img = draw_preview_frame(
+                pv_img = pipeline.draw_preview(
                     frame,
-                    pv_ov,
                     width=preview_width,
                     timestamp_str=datetime.now(KST).strftime("%H:%M:%S"),
                     fps=cur_fps,
-                    line_hysteresis=line_hyst_val,
                 )
                 write_preview_atomic(preview_shm_path, pv_img, jpeg_quality=preview_quality)
                 last_preview_ms = (time.perf_counter() - t0_pv) * 1000.0
@@ -532,20 +477,13 @@ def main() -> int:
 
             if (last_frame - last_analytics_write) >= status_interval_sec:
                 win_elapsed = max(0.001, last_frame - win_start_mono)
-                an_payload = build_analytics_status(
-                    updated_at=datetime.now(KST).isoformat(timespec="milliseconds"),
-                    instance_id=instance_id,
-                    mode=event_mode,
+                an_payload = pipeline.status_payload(
                     fps=win_frames / win_elapsed,
                     infer_ms_avg=(win_infer_ms / win_frames) if win_frames else 0.0,
                     analytics_ms_avg=(win_analytics_ms / win_frames) if win_frames else 0.0,
-                    since=since_iso,
-                    configured_classes=ev_cfg.get("classes"),
-                    confirmed_tracks=confirmed_tracks,
-                    active_tracks=tracker.active_tracks() if tracker is not None else (),
-                    zones=zones_cfg,
-                    line_counter=line_counter,
                     preview_ms=last_preview_ms,
+                    updated_at=datetime.now(KST).isoformat(timespec="milliseconds"),
+                    instance_id=instance_id,
                 )
                 write_analytics_status(analytics_shm_path, an_payload)
                 last_analytics_write = last_frame
@@ -554,27 +492,6 @@ def main() -> int:
                 win_infer_ms = 0.0
                 win_analytics_ms = 0.0
                 win_preview_ms = 0.0
-
-            for event in new_events:
-                if event.event_type == "line_cross" and not line_snapshots:
-                    event.snapshot_path = None
-                else:
-                    ov = {
-                        "zones": zones_cfg if event_mode == "track" else [],
-                        "lines": lines_cfg if event_mode == "track" else [],
-                        "tracks": confirmed_tracks,
-                        "target": {
-                            "bbox": event.bbox,
-                            "class_name": event.class_name,
-                            "confidence": event.confidence,
-                            "track_id": (event.details or {}).get("track_id"),
-                        },
-                    }
-                    event.snapshot_path = snapshots.save(frame, event.event_id, event.captured_at, overlay=ov)
-                if not repo.save(event):
-                    spool.add(event)
-                if publisher is not None:
-                    publisher.send(event)
 
             if mqtt_client is not None:
                 now = time.monotonic()
@@ -613,8 +530,8 @@ def main() -> int:
         spool.flush(repo)
         elapsed = max(0.001, time.monotonic() - start_ts)
         avg_ms = (total_infer_ms / frame_count) if frame_count else 0.0
-        avg_an_ms = (total_analytics_ms / frame_count) if frame_count else 0.0
-        tracks_created = tracker.tracks_created if tracker is not None else 0
+        avg_an_ms = (pipeline.analytics_ms_total / frame_count) if frame_count else 0.0
+        tracks_created = pipeline.tracker.tracks_created if pipeline.tracker is not None else 0
         logger.info(
             "Pipeline summary: elapsed=%.1fs, frames=%d (%.1f fps), avg_infer=%.2fms, avg_analytics=%.2fms, tracks_created=%d, mode=%s, queued_detection_mqtt=%d, errors=%d, camera_stats=%s",
             elapsed,
@@ -630,8 +547,8 @@ def main() -> int:
         )
         logger.info(
             "Events: created=%d suppressed=%d snapshot=%d/%d db=%d/%d mqtt=%d/%d (ok/fail)",
-            events.created_count,
-            events.suppressed_count,
+            pipeline.events.created_count,
+            pipeline.events.suppressed_count,
             snapshots.saved_count,
             snapshots.failed_count,
             repo.saved_count,
