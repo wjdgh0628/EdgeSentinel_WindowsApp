@@ -111,7 +111,7 @@ ssh -L 8000:127.0.0.1:8000 orangepi@<ORANGEPI_IP>
 
 ```bash
 # 단위·통합 테스트 (Mock 기반 — 204/204 통과)
-python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week3.py tests/test_week4.py tests/test_week5.py tests/test_week5_backend.py tests/test_week5_integration.py tests/test_week6.py tests/test_week6_integration.py tests/test_week7*.py -v
+python3 -m unittest tests/test_resilience.py tests/test_event_*.py tests/test_week*.py -v
 
 # 실기기 통합 테스트 (서비스 중지 상태에서 실행)
 python3 -m unittest tests/test_hardware_integration.py -v

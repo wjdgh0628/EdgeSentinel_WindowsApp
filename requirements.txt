@@ -1,3 +1,4 @@
+# Orange Pi 운영용 의존성 (NPU 없는 PC의 테스트·데모는 requirements-dev.txt 사용)
 # Tested versions on Orange Pi 5 Plus (Ubuntu 22.04 Jammy, Python 3.10.12)
 # NOTE: Do NOT blindly upgrade dx-engine or DX-RT packages; keep the working DX-M1 runtime version.
 # dx-engine==3.5.0  # Pre-installed with DEEPX DX-RT 3.5.0

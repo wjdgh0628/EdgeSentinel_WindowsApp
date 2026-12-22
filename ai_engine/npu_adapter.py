@@ -6,7 +6,10 @@ import time
 from typing import Any, Dict, Iterable, List, Optional
 
 import numpy as np
-from ultralytics import YOLO
+try:
+    from ultralytics import YOLO
+except ImportError:
+    YOLO = None
 
 from .detector import BaseDetector, Detection, make_detection
 
@@ -49,6 +52,11 @@ class NpuDetector(BaseDetector):
             raise ValueError("model_path must be specified in config/config.yaml")
         if not os.path.exists(model_path):
             raise FileNotFoundError(f"DXNN model path not found: {model_path}")
+        if YOLO is None:
+            raise RuntimeError(
+                "ultralytics is not installed; install runtime dependencies with "
+                "'pip install -r requirements.txt' to use NpuDetector"
+            )
 
         self.model_path = str(model_path)
         self.conf_threshold = float(conf_threshold)

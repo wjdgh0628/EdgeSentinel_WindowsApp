@@ -351,15 +351,13 @@ class TestWeek7Integration(unittest.TestCase):
         cfg_bad_line["analytics"]["lines"][0]["in_point"] = [0.75, 0.50]
         self.assertEqual(check_startup_config(cfg_bad_line, logger), 2)
 
-    @unittest.skipUnless(
-        (ROOT / "data" / "clips" / "vtest_dets_yolo26n_w3.jsonl").is_file(),
-        "vtest detection dump not present",
-    )
     def test_07_vtest_dump_regression(self):
         from scripts.tune_tracker import load_detections_jsonl, run_from_dump
 
+        fixture_path = ROOT / "tests" / "fixtures" / "vtest_dets_yolo26n_w3.jsonl"
+        self.assertTrue(fixture_path.is_file(), f"Missing regression fixture: {fixture_path}")
         cfg = yaml.safe_load((ROOT / "config" / "replay_vtest.yaml").read_text(encoding="utf-8"))
-        recs = load_detections_jsonl(ROOT / "data" / "clips" / "vtest_dets_yolo26n_w3.jsonl")
+        recs = load_detections_jsonl(fixture_path)
         res = run_from_dump(recs, cfg)
         self.assertEqual(res["lines"]["walkway"]["in"], 4)
         self.assertEqual(res["lines"]["walkway"]["out"], 9)
