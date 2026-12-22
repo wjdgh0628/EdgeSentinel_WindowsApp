@@ -131,6 +131,7 @@ analytics:
       classes: ["person", "bicycle"]
   preview:
     enabled: true
-    interval_sec: 2.0
+    interval_sec: 2.0   # 아무도 보지 않을 때 저장 간격
+    live_fps: 10        # 대시보드를 보는 동안의 초당 장수(0 = 끔)
     width: 640
     jpeg_quality: 70

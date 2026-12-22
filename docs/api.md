@@ -43,7 +43,7 @@
 | GET | `/api/analytics/config` | 현재 설정의 이벤트 모드, 구역, 라인 | - |
 | GET | `/api/analytics/lines` | 라인 통과 집계 | `from`/`to`(기본 24시간, 최대 31일), `bucket`(`hour`/`day`, `hour`는 최대 7일), `line_id` |
 | GET | `/api/analytics/zones` | 구역별 진입·체류·이탈 집계 | `from`/`to`(기본 24시간, 최대 31일), `zone_id` |
-| GET | `/api/analytics/preview` | 구역·라인·트랙을 그린 최근 화면 JPEG | 없으면 `404` |
+| GET | `/api/analytics/preview` | 구역·라인·트랙을 그린 최근 화면 JPEG. `after`를 붙이면 실시간 | 없으면 `404`, 새 화면이 없으면 `204` |
 
 분석 API의 응답 예시는 7절에 있습니다.
 
@@ -163,7 +163,14 @@ AI 엔진이 `analytics.preview.interval_sec`(기본 2초)마다 `/dev/shm/edges
 - 성공: `200`, `Content-Type: image/jpeg`
 - `Cache-Control: no-store`: 브라우저와 중간 서버가 저장하지 않게 함
 - `X-Preview-Age-Sec`: 이미지가 만들어진 뒤 지난 시간(초, 소수 1자리). AI 엔진이 멈추면 오래된 이미지가 그대로 나오므로 이 값으로 판단합니다.
+- `X-Preview-Id`: 이미지마다 다른 값. 아래 `after`에 넣습니다.
 - 이미지가 없으면(미리보기 꺼짐, AI 엔진이 아직 쓰지 않음) `404`
+
+**실시간으로 보기 (`?after=<X-Preview-Id>`)**: 대시보드가 쓰는 방식입니다. 처음에는 `after=0`, 그다음부터는 방금 받은 `X-Preview-Id`를 넣어 이어서 요청합니다.
+
+- `after`와 다른 새 이미지가 생길 때까지 최대 1초 기다렸다가 `200`으로 반환합니다. 그동안 새 이미지가 없으면 본문 없이 `204`입니다.
+- 요청이 들어오면 백엔드가 `/dev/shm/edgesentinel/preview.viewer`의 수정 시각을 1초에 한 번까지 갱신합니다. AI 엔진은 이 시각이 5초 이내일 때만 `analytics.preview.live_fps`(기본 초당 10장)로 저장하고, 그 뒤에는 `interval_sec`로 돌아갑니다.
+- `after`가 없는 요청은 이 표시를 남기지 않습니다.
 
 ```bash
 curl -s -D - -o preview.jpg http://127.0.0.1:8000/api/analytics/preview

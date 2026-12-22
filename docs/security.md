@@ -111,6 +111,7 @@ sudo ufw allow from 192.168.0.0/24 to any port 8000 proto tcp
 
 - AI 엔진이 생성하는 미리보기 이미지(`/dev/shm/edgesentinel/preview.jpg`)는 메모리 파일시스템(`/dev/shm`)에만 원자적으로 기록되며 디스크에 저장되지 않습니다(재부팅 시 자동 소멸).
 - 미리보기 이미지는 읽기 전용 API(`GET /api/analytics/preview`, `Cache-Control: no-store`)를 통해서만 외부에 노출됩니다. LAN에 개방하면 이 API에도 6절의 토큰이 필요합니다.
+- 대시보드를 보는 동안에는 이미지가 초당 10장까지 나가므로 사실상 실시간 영상입니다. `analytics.preview.live_fps: 0`이면 2초 간격 사진으로만 보입니다.
 - `config/config.yaml`에서 `analytics.preview.enabled: false`로 설정하면 미리보기 생성을 완전히 끌 수 있습니다.
 
 ## 8. 한계 및 다음 단계

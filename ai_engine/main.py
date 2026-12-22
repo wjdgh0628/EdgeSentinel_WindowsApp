@@ -18,6 +18,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from ai_engine.camera import CameraManager
 from ai_engine.detector import Detection
+from ai_engine.live_preview import VIEWER_MARK_NAME, PreviewSchedule, PreviewWorker, viewer_active
 from ai_engine.npu_adapter import NpuDetector
 from ai_engine.overlay import write_preview_atomic
 from ai_engine.pipeline import FramePipeline
@@ -310,7 +311,11 @@ def main() -> int:
     preview_shm_path = Path("/dev/shm/edgesentinel/preview.jpg")
     pv_cfg = an_cfg.get("preview") if isinstance(an_cfg.get("preview"), dict) else {}
     preview_enabled = bool(pv_cfg.get("enabled", True))
-    preview_interval_sec = float(pv_cfg.get("interval_sec", 2.0))
+    preview_schedule = PreviewSchedule(
+        idle_interval_sec=float(pv_cfg.get("interval_sec", 2.0)),
+        live_fps=float(pv_cfg.get("live_fps", 10)),
+    )
+    viewer_mark_path = preview_shm_path.with_name(VIEWER_MARK_NAME)
     preview_width = int(pv_cfg.get("width", 640))
     preview_quality = int(pv_cfg.get("jpeg_quality", 70))
 
@@ -350,6 +355,13 @@ def main() -> int:
         if pipeline.lines_cfg:
             logger.warning("events.mode='filter' ignores %d configured analytics.lines", len(pipeline.lines_cfg))
 
+    def _render_preview(**job: Any) -> None:
+        write_preview_atomic(
+            preview_shm_path, pipeline.draw_preview(width=preview_width, **job), jpeg_quality=preview_quality
+        )
+
+    preview_worker = PreviewWorker(_render_preview) if preview_enabled else None
+
     frame_count = 0
     error_count = 0
     published_count = 0
@@ -358,12 +370,10 @@ def main() -> int:
     since_iso = datetime.now(KST).isoformat(timespec="milliseconds")
     win_start_mono = time.monotonic()
     win_frames = 0
+    shown_fps = 0.0  # fps of the last status window, drawn on the preview
     win_infer_ms = 0.0
     win_analytics_ms = 0.0
     last_analytics_write = 0.0
-    last_preview_write = 0.0
-    last_preview_ms: Optional[float] = None
-    win_preview_ms = 0.0
     last_publish_ts = 0.0
     last_resend_ts = 0.0
     npu_verified = False
@@ -470,33 +480,23 @@ def main() -> int:
             win_infer_ms += detector.last_inference_ms
             win_analytics_ms += pipeline.last_analytics_ms
 
-            if preview_enabled and (last_frame - last_preview_write) >= preview_interval_sec:
-                t0_pv = time.perf_counter()
-                cur_fps = win_frames / max(0.001, last_frame - win_start_mono)
-                pv_img = pipeline.draw_preview(
-                    frame,
-                    width=preview_width,
+            if preview_worker is not None and preview_schedule.due(last_frame, viewer_active(viewer_mark_path)):
+                preview_worker.submit(
+                    # --show draws on the frame below, so the worker needs its own copy then.
+                    frame=frame.copy() if show_window else frame,
+                    overlay=pipeline.preview_overlay(),
                     timestamp_str=datetime.now(KST).strftime("%H:%M:%S"),
-                    fps=cur_fps,
+                    fps=shown_fps,
                 )
-                write_preview_atomic(preview_shm_path, pv_img, jpeg_quality=preview_quality)
-                last_preview_ms = (time.perf_counter() - t0_pv) * 1000.0
-                win_preview_ms += last_preview_ms
-                last_preview_write = last_frame
-                if win_frames > 0 and (win_preview_ms / win_frames) > 1.0:
-                    logger.warning(
-                        "Preview average overhead %.2fms/frame exceeds 1.0ms (last=%.2fms)",
-                        win_preview_ms / win_frames,
-                        last_preview_ms,
-                    )
 
             if (last_frame - last_analytics_write) >= status_interval_sec:
                 win_elapsed = max(0.001, last_frame - win_start_mono)
+                shown_fps = win_frames / win_elapsed
                 an_payload = pipeline.status_payload(
-                    fps=win_frames / win_elapsed,
+                    fps=shown_fps,
                     infer_ms_avg=(win_infer_ms / win_frames) if win_frames else 0.0,
                     analytics_ms_avg=(win_analytics_ms / win_frames) if win_frames else 0.0,
-                    preview_ms=last_preview_ms,
+                    preview_ms=preview_worker.last_ms if preview_worker is not None else None,
                     updated_at=datetime.now(KST).isoformat(timespec="milliseconds"),
                     instance_id=instance_id,
                 )
@@ -506,7 +506,6 @@ def main() -> int:
                 win_frames = 0
                 win_infer_ms = 0.0
                 win_analytics_ms = 0.0
-                win_preview_ms = 0.0
 
             if mqtt_client is not None:
                 now = time.monotonic()
@@ -539,6 +538,8 @@ def main() -> int:
     except KeyboardInterrupt:
         logger.info("KeyboardInterrupt received; stopping.")
     finally:
+        if preview_worker is not None:
+            preview_worker.close()
         if publisher is not None:
             time.sleep(0.2)
             publisher.poll()

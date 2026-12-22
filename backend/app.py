@@ -1,5 +1,6 @@
 """FastAPI application factory for the EdgeSentinel read-only backend."""
 
+import asyncio
 import hmac
 import logging
 import os
@@ -50,6 +51,10 @@ logger = logging.getLogger("edgesentinel.backend")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 MIN_TOKEN_LEN = 16
+VIEWER_MARK_NAME = "preview.viewer"  # same name as ai_engine/live_preview.py
+PREVIEW_WAIT_SEC = 1.0
+PREVIEW_POLL_SEC = 0.015
+VIEWER_MARK_INTERVAL_SEC = 1.0
 
 
 def is_local_host(host: str) -> bool:
@@ -467,23 +472,49 @@ def create_app(
         ]
         return {"from": from_ts, "to": to_ts, "items": items}
 
-    @app.get("/api/analytics/preview")
-    def api_analytics_preview() -> Response:
-        preview_path = settings.shm_dir / "preview.jpg"
+    last_viewer_mark = float("-inf")
+
+    def _mark_viewer() -> None:
+        """Tell the AI engine that somebody is watching (the only file the backend writes)."""
+        nonlocal last_viewer_mark
+        now = time.monotonic()
+        if now - last_viewer_mark < VIEWER_MARK_INTERVAL_SEC:
+            return
+        last_viewer_mark = now
         try:
-            st = preview_path.stat()
-            data = preview_path.read_bytes()
-        except OSError:
-            raise HTTPException(status_code=404, detail="Preview image not available")
-        age = round(max(0.0, time.time() - st.st_mtime), 1)
-        return Response(
-            content=data,
-            media_type="image/jpeg",
-            headers={
-                "Cache-Control": "no-store",
-                "X-Preview-Age-Sec": str(age),
-            },
-        )
+            (settings.shm_dir / VIEWER_MARK_NAME).touch()
+        except OSError as exc:
+            logger.warning("Failed to mark preview viewer: %s", exc)
+
+    @app.get("/api/analytics/preview")
+    async def api_analytics_preview(after: Optional[str] = Query(None, max_length=32)) -> Response:
+        # Without `after`: the current image. With it: a live client that already has image `after`,
+        # so ask the AI engine for live frames and hold the request until a newer one appears.
+        preview_path = settings.shm_dir / "preview.jpg"
+        deadline = time.monotonic() + PREVIEW_WAIT_SEC
+        if after is not None:
+            _mark_viewer()
+        while True:
+            try:
+                # fstat of the opened file: the AI engine replaces the path between frames.
+                with preview_path.open("rb") as f:
+                    st = os.fstat(f.fileno())
+                    preview_id = str(st.st_mtime_ns)
+                    is_new = preview_id != after
+                    data = f.read() if is_new else b""
+            except OSError:
+                raise HTTPException(status_code=404, detail="Preview image not available")
+            if is_new or time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(PREVIEW_POLL_SEC)
+        headers = {
+            "Cache-Control": "no-store",
+            "X-Preview-Age-Sec": str(round(max(0.0, time.time() - st.st_mtime), 1)),
+            "X-Preview-Id": preview_id,
+        }
+        if not is_new:
+            return Response(status_code=204, headers=headers)
+        return Response(content=data, media_type="image/jpeg", headers=headers)
 
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

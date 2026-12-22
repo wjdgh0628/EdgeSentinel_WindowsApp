@@ -102,7 +102,7 @@ sudo systemctl start edgesentinel-ai
 Orange Pi 앞에 직접 있지 않아도 원격(PC/SSH)에서 화각을 확인하고, 녹화 영상으로 추적·구역·라인 설정을 반복 검증할 수 있습니다.
 
 ### 8.1 실시간 미리보기로 화각 확인
-AI 엔진은 `analytics.preview.interval_sec`(기본 2.0초)마다 구역·라인(히스테리시스 띠 포함)·확정 트랙 박스·하단 중심점·시각/FPS를 그린 640px JPEG를 `/dev/shm/edgesentinel/preview.jpg`에 원자적으로 저장합니다.
+AI 엔진은 `analytics.preview.interval_sec`(기본 2.0초)마다 구역·라인(히스테리시스 띠 포함)·확정 트랙 박스·하단 중심점·시각/FPS를 그린 640px JPEG를 `/dev/shm/edgesentinel/preview.jpg`에 원자적으로 저장합니다. 대시보드를 보고 있는 동안에는 `analytics.preview.live_fps`(기본 초당 10장, `0`이면 끔)로 더 자주 저장합니다. 실제 장수는 AI 처리 속도를 넘지 못합니다.
 
 ```bash
 # 방법 A: 백엔드 API (Bearer 토큰 인증, Cache-Control: no-store)
@@ -199,7 +199,7 @@ python3 scripts/tune_tracker.py --dets tests/fixtures/vtest_dets_yolo26n_w3.json
 대시보드(`http://<Pi_IP>:8000`) 상단 분석 영역에서 실시간 상태와 누적 추이를 한눈에 확인할 수 있습니다.
 
 - **실시간 분석 카드**: 5초마다 `/api/analytics/live`를 조회해 `fps`, `infer_ms_avg`, 현재 `person`/`car` 수, 구역별 인원, 시작 이후 라인 `들어감`/`나감` 누적치를 표시합니다. `stale`이면 회색("분석 상태 오래됨"), 파일이 없으면 "분석 정보 없음(filter 모드이거나 AI 엔진 중지)"을 안내합니다.
-- **구역·라인 미리보기 카드**: 5초마다 Bearer 토큰 헤더와 함께 `/api/analytics/preview`를 받아 `blob` object URL로 표시합니다(이전 URL은 `revokeObjectURL`로 해제). `X-Preview-Age-Sec`가 `status_stale_sec`을 넘거나 404면 "미리보기 없음/오래됨"을 표시하며, 하단에 `/api/analytics/config`의 구역·라인 목록이 함께 표시됩니다.
+- **구역·라인 미리보기 카드**: Bearer 토큰 헤더와 함께 `/api/analytics/preview?after=<이전 이미지>`를 이어서 요청해 새 이미지가 생기는 대로 `blob` object URL로 표시합니다(이전 URL은 `revokeObjectURL`로 해제). 탭을 숨기면 요청을 멈춥니다. `X-Preview-Age-Sec`가 `status_stale_sec`을 넘거나 404면 "미리보기 없음/오래됨"을 표시하며, 하단에 `/api/analytics/config`의 구역·라인 목록이 함께 표시됩니다.
 - **라인 통과 추이 카드**: 최근 24시간 `/api/analytics/lines?bucket=hour` 데이터를 `<canvas>` 막대 차트(3시간 눈금, 0은 빈 칸)로 그립니다. 막대에 마우스를 올리면 캔버스 하단에 `"14시 in 5 / out 3"` 형식으로 수치가 표시되며, 라인이 여러 개면 드롭다운으로 전환할 수 있습니다.
 - **이벤트 목록 & 상세 모달**: 유형 필터에 `구역 진입`/`구역 체류`/`구역 이탈`/`라인 통과` 한글 이름이 표시되고, 목록 행에는 구역·라인 이름과 방향(`들어감`/`나감`)이 함께 나옵니다. 행을 클릭하면 상세 모달에서 `트랙 ID`, 구역/라인 이름, 통과 방향, 체류 시간(초)을 확인할 수 있습니다.
 - **재생 결과 보기**: `python3 scripts/demo.py`를 사용합니다. 기록된 탐지와 영상을 재생하면서 8010 포트에 별도 대시보드를 띄우고, `--video`·`--dets`·`--config`로 다른 영상과 설정을 지정할 수 있습니다([demo.md](demo.md) 1부). `backend/main.py --config`에 재생 DB 경로만 바꾼 설정을 주는 방법도 되지만, 스냅샷을 저장소 폴더 기준으로 찾기 때문에 **이벤트 상세 창에 스냅샷이 보이지 않습니다.**

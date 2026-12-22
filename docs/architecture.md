@@ -67,7 +67,7 @@ flowchart TB
 | `edgesentinel-gateway` | 센서 수집·알림, 상위 전달 | DB 센서 테이블 3개와 `events`, `sensors.json`·`uplink.json`, 상위 MQTT | 센서 저장과 상위 전달이 멈춤. 카메라 이벤트는 계속 저장 |
 | `edgesentinel-monitor` | 5초마다 진단, 10분마다 보존 정리 | `health.json`·`gateway_status.json`·`system_status.json`, MQTT `system/*`·`gateway/status`, 오래된 행과 스냅샷 삭제 | 통합 상태가 `unknown`이 되고 보존 정리가 멈춤 |
 | `edgesentinel-recovery` | 5초마다 AI 멈춤 확인 | MQTT `system/recovery`, AI 프로세스에 `SIGKILL` | AI가 멈춰도 강제 종료하지 못함. AI가 스스로 죽은 경우는 systemd가 재시작 |
-| `edgesentinel-backend` | API와 대시보드 | 없음(DB를 `mode=ro`로 엶) | 대시보드와 API만 중단 |
+| `edgesentinel-backend` | API와 대시보드 | `preview.viewer`(시청 중 표시, 빈 파일)만. DB는 `mode=ro`로 엶 | 대시보드와 API만 중단 |
 | `edgesentinel-backup.timer` | 매일 03:30(최대 5분 지연) DB 백업 | `data/backups/`(최근 7개) | 그날 백업이 없음 |
 
 **재시작 정책**
@@ -85,8 +85,8 @@ flowchart TB
 3. 확정 트랙마다 감지 이벤트를 1건 만들고, 신뢰도 기준을 넘은 트랙으로 구역과 라인을 판정합니다.
 4. 이벤트마다 스냅샷을 `data/events/`에 저장한 뒤 `events` 행을 추가합니다. DB 저장이 실패하면 `data/spool/`에 JSON으로 남깁니다.
 5. 로컬 MQTT `edgesentinel/ai/event`로 QoS 1 발행하고, PUBACK을 받으면 `mqtt_published_at`을 기록합니다.
-6. 1초마다 `analytics.json`, 2초마다 `preview.jpg`를 `/dev/shm/edgesentinel/`에 씁니다.
-7. `backend`가 DB와 상태 파일을 읽고, 대시보드가 5초마다 API를 조회합니다.
+6. 1초마다 `analytics.json`, 2초마다 `preview.jpg`를 `/dev/shm/edgesentinel/`에 씁니다. 대시보드를 보는 동안에는 `preview.jpg`를 초당 10장까지 씁니다. 그리기와 JPEG 압축은 별도 스레드가 맡아 추론을 기다리게 하지 않습니다.
+7. `backend`가 DB와 상태 파일을 읽고, 대시보드가 5초마다 API를 조회합니다. 미리보기만 새 이미지가 생기는 대로 받습니다.
 
 ### 3.2 센서 측정값: 수신에서 업링크까지
 

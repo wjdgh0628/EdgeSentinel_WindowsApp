@@ -226,22 +226,39 @@ class FramePipeline:
             preview_ms=preview_ms,
         )
 
+    def preview_overlay(self) -> Dict[str, Any]:
+        """Copy what the preview draws, so another thread can render it while tracking continues."""
+        track_mode = self.event_mode == "track"
+        if track_mode:
+            tracks = [
+                {
+                    "track_id": tr.track_id,
+                    "class_name": tr.class_name,
+                    "confidence": tr.confidence,
+                    "bbox": tuple(tr.bbox),
+                }
+                for tr in self.last_confirmed_tracks
+            ]
+        else:
+            tracks = list(self.last_detections)
+        return {
+            "zones": self.zones_cfg if track_mode else [],
+            "lines": self.lines_cfg if track_mode else [],
+            "tracks": tracks,
+        }
+
     def draw_preview(
         self,
         frame: Any,
         width: int = 640,
         timestamp_str: str = "",
         fps: float = 0.0,
+        overlay: Optional[Dict[str, Any]] = None,
     ) -> Any:
         """Render annotated preview image (resized to ``width``) for live preview or annotated video."""
-        pv_ov = {
-            "zones": self.zones_cfg if self.event_mode == "track" else [],
-            "lines": self.lines_cfg if self.event_mode == "track" else [],
-            "tracks": self.last_confirmed_tracks if self.event_mode == "track" else self.last_detections,
-        }
         return draw_preview_frame(
             frame,
-            pv_ov,
+            overlay if overlay is not None else self.preview_overlay(),
             width=width,
             timestamp_str=timestamp_str,
             fps=fps,

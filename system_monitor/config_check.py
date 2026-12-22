@@ -319,6 +319,9 @@ def validate_config(cfg: Any) -> List[str]:
             pv_int = pv_cfg.get("interval_sec", 2.0)
             if not _is_number(pv_int) or not (0.2 <= pv_int <= 60.0):
                 errors.append(f"analytics.preview.interval_sec invalid: {pv_int!r} (expected 0.2..60)")
+            pv_live = pv_cfg.get("live_fps", 10)
+            if not _is_number(pv_live) or not (0 <= pv_live <= 30):
+                errors.append(f"analytics.preview.live_fps invalid: {pv_live!r} (expected 0..30, 0 = off)")
             pv_w = pv_cfg.get("width", 640)
             if not (isinstance(pv_w, int) and not isinstance(pv_w, bool) and 160 <= pv_w <= 1920):
                 errors.append(f"analytics.preview.width invalid: {pv_w!r} (expected integer 160..1920)")

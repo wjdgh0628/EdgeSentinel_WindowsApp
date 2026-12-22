@@ -476,8 +476,9 @@
     selectedLineId: "",
     lineGen: 0,
     previewGen: 0,
+    previewCtrl: null,
     analyticsGen: 0,
-    inFlight: { status: false, events: false, sensors: false, chart: false, stats: false, analyticsLive: false, preview: false, lineTrend: false },
+    inFlight: { status: false, events: false, sensors: false, chart: false, stats: false, analyticsLive: false, lineTrend: false },
     timers: {},
   };
 
@@ -1257,58 +1258,110 @@
     pill.textContent = pillText;
   }
 
-  async function pollAnalyticsPreview() {
-    if (state.authPending || state.inFlight.preview) return;
-    state.inFlight.preview = true;
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  // One loop at a time: raising previewGen ends the running loop.
+  function stopPreviewLoop() {
+    state.previewGen += 1;
+    if (state.previewCtrl) state.previewCtrl.abort();
+    state.previewCtrl = null;
+  }
+
+  async function startPreviewLoop() {
+    stopPreviewLoop();
     const gen = state.previewGen;
+    const active = () => gen === state.previewGen && !document.hidden && !state.authPending;
+    let lastId = "0";
+    let shownAt = [];
+    while (active()) {
+      let waitMs = 0;
+      try {
+        const next = await fetchPreview(lastId, gen);
+        if (!active()) return;
+        if (next === null) {
+          waitMs = 2000;
+        } else if (next.id !== lastId) {
+          lastId = next.id;
+          const now = performance.now();
+          shownAt = shownAt.filter((t) => now - t < 3000);
+          shownAt.push(now);
+          renderPreviewPill(next.age, shownAt);
+        } else {
+          shownAt = [];
+          renderPreviewPill(next.age, shownAt);
+          // Only an older backend answers without an image id, and it does not hold the request.
+          if (next.id === "0") waitMs = 2000;
+        }
+      } catch (_) {
+        waitMs = 2000;
+      }
+      if (waitMs > 0) await sleep(waitMs);
+    }
+  }
+
+  function renderPreviewPill(age, shownAt) {
+    if (age !== null && age > state.previewStaleSec) {
+      showPreviewMessage("미리보기 없음/오래됨 (" + age.toFixed(1) + "s 전)", "오래됨");
+      return;
+    }
+    const pill = document.getElementById("previewAgePill");
+    const spanSec = shownAt.length > 1 ? (shownAt[shownAt.length - 1] - shownAt[0]) / 1000 : 0;
+    const fps = spanSec > 0 ? (shownAt.length - 1) / spanSec : 0;
+    pill.className = "pill st-green";
+    if (fps >= 2) pill.textContent = "실시간 · 초당 " + Math.round(fps) + "장";
+    else pill.textContent = age !== null ? (age.toFixed(1) + "s 전") : "정상";
+  }
+
+  // Resolves to {id, age}, or null when there is nothing to show. The server holds the request
+  // until an image newer than `lastId` exists (204 after about 1 second without one).
+  async function fetchPreview(lastId, gen) {
     const ctrl = new AbortController();
+    state.previewCtrl = ctrl;
     const tid = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
     const headers = {};
     const sentTok = localStorage.getItem(TOKEN_KEY) || null;
     if (sentTok) headers["Authorization"] = "Bearer " + sentTok;
     try {
-      const resp = await fetch("/api/analytics/preview", { headers: headers, signal: ctrl.signal });
+      const resp = await fetch("/api/analytics/preview?after=" + lastId, { headers: headers, signal: ctrl.signal });
       if (resp.status === 401) {
         if ((localStorage.getItem(TOKEN_KEY) || null) === sentTok) {
           localStorage.removeItem(TOKEN_KEY);
           showTokenModal();
         }
-        return;
+        return null;
       }
-      if (gen !== state.previewGen) return;
-      if (resp.status === 404) {
-        showPreviewMessage("미리보기 없음/오래됨", "없음");
-        return;
-      }
+      if (gen !== state.previewGen) return null;
       if (!resp.ok) {
-        showPreviewMessage("미리보기 없음/오래됨", "오류");
-        return;
+        showPreviewMessage("미리보기 없음/오래됨", resp.status === 404 ? "없음" : "오류");
+        return null;
       }
       const ageRaw = resp.headers.get("X-Preview-Age-Sec");
-      const ageVal = ageRaw !== null ? Number(ageRaw) : null;
+      const ageNum = ageRaw !== null ? Number(ageRaw) : NaN;
+      const age = Number.isNaN(ageNum) ? null : ageNum;
+      if (resp.status === 204) return { id: lastId, age: age };
+      const id = resp.headers.get("X-Preview-Id") || "0";
       const blob = await resp.blob();
-      if (gen !== state.previewGen) return;
-      const pill = document.getElementById("previewAgePill");
-      if (ageVal !== null && !Number.isNaN(ageVal) && ageVal > state.previewStaleSec) {
-        showPreviewMessage("미리보기 없음/오래됨 (" + ageVal.toFixed(1) + "s 전)", "오래됨");
-        return;
-      }
-      const nextUrl = URL.createObjectURL(blob);
-      const oldUrl = state.previewBlobUrl;
-      state.previewBlobUrl = nextUrl;
-      const img = document.getElementById("previewImg");
-      const msgEl = document.getElementById("previewMsg");
-      img.src = nextUrl;
-      img.classList.add("show");
-      msgEl.style.display = "none";
-      if (oldUrl) URL.revokeObjectURL(oldUrl);
-      pill.className = "pill st-green";
-      pill.textContent = ageVal !== null ? (ageVal.toFixed(1) + "s 전") : "정상";
-    } catch (_) {
+      if (gen !== state.previewGen) return null;
+      await showPreviewImage(blob);
+      return { id: id, age: age };
     } finally {
       clearTimeout(tid);
-      state.inFlight.preview = false;
     }
+  }
+
+  async function showPreviewImage(blob) {
+    const img = document.getElementById("previewImg");
+    const oldUrl = state.previewBlobUrl;
+    const nextUrl = URL.createObjectURL(blob);
+    state.previewBlobUrl = nextUrl;
+    img.src = nextUrl;
+    img.classList.add("show");
+    document.getElementById("previewMsg").style.display = "none";
+    // Wait for the picture before asking for the next one, so a slow browser is not flooded.
+    try { await img.decode(); } catch (_) {}
+    if (oldUrl) URL.revokeObjectURL(oldUrl);
   }
 
   function syncLineSelector() {
@@ -1454,7 +1507,6 @@
     state.timers.chart = setInterval(() => { if (!document.hidden) pollChart(); }, 30000);
     state.timers.stats = setInterval(() => { if (!document.hidden) { pollStats(); loadEventTypes(); } }, 60000);
     state.timers.analyticsLive = setInterval(() => { if (!document.hidden) pollAnalyticsLive(); }, 5000);
-    state.timers.preview = setInterval(() => { if (!document.hidden) pollAnalyticsPreview(); }, 5000);
     state.timers.lineTrend = setInterval(() => { if (!document.hidden) pollLineTrend(); }, 30000);
   }
 
@@ -1467,7 +1519,6 @@
 
   function refreshAll() {
     state.analyticsGen += 1;
-    state.previewGen += 1;
     state.lineGen += 1;
     pollStatus();
     pollEvents(false);
@@ -1477,13 +1528,14 @@
     loadEventTypes();
     loadAnalyticsConfig();
     pollAnalyticsLive();
-    pollAnalyticsPreview();
+    startPreviewLoop();
     pollLineTrend();
   }
 
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       stopPollers();
+      stopPreviewLoop();
     } else {
       refreshAll();
       startPollers();
