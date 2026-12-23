@@ -280,7 +280,8 @@ def create_app(
             sid = row["sensor_id"]
             info = shm_sensors.get(sid) if shm_sensors is not None else None
             if isinstance(info, dict):
-                row["stale"] = bool(info.get("stale"))
+                stale = info.get("stale", False)
+                row["stale"] = None if stale is None else bool(stale)  # None: not expected to report
                 row["last_seen"] = info.get("last_seen")
             else:
                 row["stale"] = None

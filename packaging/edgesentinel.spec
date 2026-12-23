@@ -20,6 +20,7 @@ a = Analysis(
         (str(ROOT / "config" / "windows.yaml"), "config"),
         (str(ROOT / "backend" / "static"), "backend/static"),
         (str(ROOT / "data" / "models" / "yolo26n.pt"), "data/models"),
+        (str(ROOT / "packaging" / "sensors.html"), "packaging"),
         (str(ROOT / "LICENSE"), "."),
         *collect_data_files("ultralytics", includes=["**/*.yaml"]),
         *copy_metadata("ultralytics"),

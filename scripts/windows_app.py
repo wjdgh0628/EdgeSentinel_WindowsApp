@@ -4,6 +4,7 @@
 The packaged program starts itself a second time with ``--ai-engine`` for webcam and AI work.
 """
 
+import hashlib
 import html
 import multiprocessing
 import os
@@ -12,7 +13,7 @@ import sys
 import threading
 import traceback
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Dict, List, Optional
 
 # In the packaged app the shipped files are in sys._MEIPASS.
 ROOT = Path(getattr(sys, "_MEIPASS", None) or Path(__file__).resolve().parents[1]).resolve()
@@ -20,6 +21,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 TITLE = "EdgeSentinel"
+# Settings files shipped with earlier versions. An unedited copy is replaced by the new one.
+OLD_SETTINGS_SHA256 = frozenset({
+    "f0c154bcaccaf19c5b0cd3290147109f927ef4fe7f26fb4312fcbba50ca4927f",  # first app version, without sensors
+})
 MUTEX_NAME = "Local\\EdgeSentinelDesktopApp"
 ERROR_ALREADY_EXISTS = 183
 SW_RESTORE = 9
@@ -45,12 +50,12 @@ def data_dir() -> Path:
 
 
 def ensure_settings(root: Path) -> Path:
-    """Return the user's settings file, created from the shipped one on first run."""
+    """Return the user's settings file, created from the shipped one unless the user edited it."""
     shipped = ROOT / "config" / "windows.yaml"
     if root == ROOT:
         return shipped
     target = root / "settings.yaml"
-    if not target.exists():
+    if not target.exists() or hashlib.sha256(target.read_bytes()).hexdigest() in OLD_SETTINGS_SHA256:
         root.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(shipped, target)
     return target
@@ -123,6 +128,67 @@ def port_is_free(port: int) -> bool:
         return False
 
 
+def lan_addresses() -> List[str]:
+    import socket
+
+    try:
+        found = {info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)}
+    except OSError:
+        return []
+    return sorted(ip for ip in found if not ip.startswith(("127.", "169.254.")))
+
+
+class SensorApi:
+    """What the sensor window may call. Public methods only; attributes stay private to pywebview."""
+
+    def __init__(self) -> None:
+        self._service: Optional[Any] = None
+        self._stop = threading.Event()
+        self._testing = threading.Lock()
+
+    def info(self) -> Dict[str, Any]:
+        s = self._service
+        if s is None:
+            return {"ready": False}
+        return {
+            "ready": True, "sensors": s.users.names(), "lan_open": s.lan_open(), "problems": s.problems(),
+            "addresses": lan_addresses(), "lan_port": s.lan_port, "local_port": s.local_port,
+        }
+
+    def add(self, sensor_id: str) -> Dict[str, Any]:
+        if self._service is None:
+            return {"error": "센서 기능이 아직 준비되지 않았습니다."}
+        try:
+            password = self._service.users.add(str(sensor_id).strip())
+        except (ValueError, OSError) as exc:
+            return {"error": str(exc)}
+        self._service.refresh_lan()
+        return {"password": password}
+
+    def remove(self, sensor_id: str) -> Dict[str, Any]:
+        if self._service is None:
+            return {"error": "센서 기능이 아직 준비되지 않았습니다."}
+        try:
+            self._service.users.remove(str(sensor_id))
+        except OSError as exc:
+            return {"error": str(exc)}
+        self._service.refresh_lan()
+        return {}
+
+    def test(self) -> Dict[str, Any]:
+        from iot_gateway.pc_sensors import send_test_reading
+
+        if self._service is None:
+            return {"error": "센서 기능이 아직 준비되지 않았습니다."}
+        if not self._testing.acquire(blocking=False):
+            return {"error": "시험값을 이미 보내는 중입니다."}
+        try:
+            ok = send_test_reading(self._service.local_port, stop=self._stop)
+        finally:
+            self._testing.release()
+        return {} if ok else {"error": "시험값을 보내지 못했습니다."}
+
+
 def run_window(root: Path) -> int:
     import webview
     from webview.menu import Menu, MenuAction
@@ -136,6 +202,26 @@ def run_window(root: Path) -> int:
         width=1280, height=900, min_size=(480, 400), background_color="#0f172a", text_select=True,
     )
     result = {"code": 0}
+    sensor_api = SensorApi()
+    sensor_window: Dict[str, Any] = {}
+
+    def open_sensors() -> None:
+        if sensor_window.get("open"):
+            sensor_window["window"].restore()
+            sensor_window["window"].show()
+            return
+        win = webview.create_window(
+            "센서 관리", html=(ROOT / "packaging" / "sensors.html").read_text(encoding="utf-8"),
+            js_api=sensor_api, width=620, height=720, background_color="#0f172a", text_select=True,
+        )
+        sensor_window.update(window=win, open=True)
+        win.events.closed += lambda: sensor_window.update(open=False)
+
+    def on_main_closed() -> None:
+        stop.set()
+        sensor_api._stop.set()
+        if sensor_window.get("open"):
+            sensor_window["window"].destroy()
 
     def fail(message: str) -> None:
         result["code"] = 1
@@ -148,9 +234,12 @@ def run_window(root: Path) -> int:
             argv = ["--config", str(settings_path)]
             if not port_is_free(port):
                 argv += ["--port", "0"]
-            code = run_windows.run(run_windows.parse_args(argv), on_ready=window.load_url, stop=stop)
+            code = run_windows.run(
+                run_windows.parse_args(argv), on_ready=window.load_url, stop=stop,
+                on_sensors=lambda service: setattr(sensor_api, "_service", service),
+            )
             if code != 0:
-                fail("AI나 대시보드가 멈췄습니다. 프로그램을 닫고 다시 실행해 주세요.")
+                fail("대시보드가 멈췄습니다. 프로그램을 닫고 다시 실행해 주세요.")
         except run_windows.LaunchError as exc:
             fail(str(exc))
         except Exception:
@@ -172,10 +261,11 @@ def run_window(root: Path) -> int:
             MenuAction("저장된 사진 폴더 열기", lambda: open_path(root / "data" / "events")),
             MenuAction("설정 파일 열기 (저장 후 다시 실행하면 적용)", open_settings),
             MenuAction("기록 폴더 열기", lambda: open_path(root / "logs")),
-        ])
+        ]),
+        Menu("센서", [MenuAction("센서 관리", open_sensors)]),
     ]
     worker = threading.Thread(target=work, name="edgesentinel", daemon=True)
-    window.events.closed += stop.set
+    window.events.closed += on_main_closed
     try:
         webview.start(worker.start, gui="edgechromium", menu=menu)
     finally:

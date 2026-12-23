@@ -58,12 +58,19 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(validate_config(self.pc), [])
         self.assertEqual(self.pc["backend"]["host"], "127.0.0.1")
         self.assertFalse(self.pc["detector"]["require_npu"])
-        for section in ("mqtt", "uplink", "sensors"):
+        for section in ("mqtt", "uplink"):
             self.assertFalse(self.pc[section]["enabled"])
 
     def test_bad_camera_api_reported(self):
         self.pc["camera"]["api"] = "usb"
         self.assertTrue(any("camera.api" in e for e in validate_config(self.pc)))
+
+    def test_bad_sensor_ports_and_recovery_reported(self):
+        self.pc["sensors"].update(local_port=1885, lan_port=1885)
+        self.pc["recovery"]["enabled"] = "yes"
+        text = " ".join(validate_config(self.pc))
+        self.assertIn("must differ", text)
+        self.assertIn("recovery.enabled", text)
 
     def test_device_config_paths_unchanged(self):
         self.assertNotIn("api", self.device["camera"])
@@ -218,6 +225,14 @@ class DesktopAppTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), (ROOT / "config" / "windows.yaml").read_bytes())
         path.write_text("changed", encoding="utf-8")
         self.assertEqual(windows_app.ensure_settings(self.dir / "new").read_text(encoding="utf-8"), "changed")
+
+    def test_unedited_old_settings_replaced(self):
+        target = self.dir / "settings.yaml"
+        target.write_bytes(b"old")
+        digest = windows_app.hashlib.sha256(b"old").hexdigest()
+        with mock.patch.object(windows_app, "OLD_SETTINGS_SHA256", {digest}):
+            windows_app.ensure_settings(self.dir)
+        self.assertEqual(target.read_bytes(), (ROOT / "config" / "windows.yaml").read_bytes())
 
     def test_message_page_escapes_text(self):
         self.assertIn("&lt;b&gt;", windows_app.page("t", "<b>"))

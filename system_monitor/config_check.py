@@ -64,6 +64,18 @@ def validate_config(cfg: Any) -> List[str]:
     if not _is_number(sen_ret) or sen_ret < 1:
         errors.append(f"sensors.retention_days invalid: {sen_ret!r} (expected >= 1)")
 
+    sensor_ports = {}
+    for key in ("local_port", "lan_port"):  # PC version only
+        if key in sen_cfg:
+            sensor_ports[key] = sen_cfg[key]
+            if not _is_valid_port(sen_cfg[key]):
+                errors.append(f"sensors.{key} invalid: {sen_cfg[key]!r} (expected integer 1..65535)")
+    if len(sensor_ports) == 2 and sensor_ports["local_port"] == sensor_ports["lan_port"]:
+        errors.append("sensors.local_port and sensors.lan_port must differ")
+    rec_cfg = cfg.get("recovery")
+    if rec_cfg is not None and (not isinstance(rec_cfg, dict) or not isinstance(rec_cfg.get("enabled", True), bool)):
+        errors.append("recovery.enabled must be a boolean")
+
     allowed_types = sen_cfg.get("allowed_types") if isinstance(sen_cfg.get("allowed_types"), dict) else {}
     rules = sen_cfg.get("rules")
     if rules is not None:

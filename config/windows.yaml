@@ -1,4 +1,4 @@
-# Windows PC용 설정: 웹캠, AI 감지, 대시보드만 사용합니다.
+# Windows PC용 설정: 웹캠, AI 감지, 센서, 자동 복구, 대시보드
 # 실행: start_windows.bat (또는 .venv\Scripts\python scripts\run_windows.py)
 device_id: "windows-pc"
 
@@ -59,7 +59,22 @@ uplink:
   enabled: false
 
 sensors:
-  enabled: false
+  enabled: true
+  topic: "edgesentinel/sensor/+/data"
+  local_port: 1883      # 이 PC의 프로그램용(비밀번호 없음, 밖에서는 접속 불가)
+  lan_port: 1885        # 다른 기기용. 센서를 등록해야 열리고 비밀번호가 필요합니다
+  stale_sec: 60         # 이 시간 동안 값이 없으면 "응답 없음"
+  retention_days: 30
+  max_clock_skew_sec: 300
+  allowed_types:
+    temperature: {unit: "C", min: -40, max: 125}
+    humidity: {unit: "%", min: 0, max: 100}
+  rules:                # 임계값 알림
+    - {type: "temperature", op: ">", value: 40, hysteresis: 1.0, cooldown_sec: 60, repeat_sec: 0}
+    - {type: "humidity", op: ">", value: 85, hysteresis: 3.0, cooldown_sec: 60, repeat_sec: 0}
+
+recovery:
+  enabled: true         # AI가 꺼지거나 30초 넘게 멈추면 다시 시작(10분에 3번까지)
 
 backend:
   host: "127.0.0.1"     # 이 PC에서만 접속할 수 있습니다

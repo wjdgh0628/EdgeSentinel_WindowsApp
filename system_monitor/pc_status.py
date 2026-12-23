@@ -1,10 +1,10 @@
-"""Dashboard status for the PC version, which has no NPU, sensors, MQTT, or systemd services."""
+"""Dashboard status for the PC version, which has no NPU, MQTT broker, uplink, or systemd services."""
 
 import shutil
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from system_monitor.diagnostics import aggregate_health
 from system_monitor.health import evaluate, inference_failing, read_heartbeat
@@ -14,7 +14,7 @@ from system_monitor.system_status import build_system_status, read_json_file
 KST = timezone(timedelta(hours=9))
 FRAME_TIMEOUT_SEC = 10.0
 STARTUP_TIMEOUT_SEC = 20.0
-UNUSED_COMPONENTS = ("mqtt", "uplink", "sensors", "services")
+UNUSED_COMPONENTS = ("mqtt", "uplink", "services")
 
 
 def build_pc_status(
@@ -25,6 +25,9 @@ def build_pc_status(
     ai_alive: bool,
     db_warn_mb: float = 1024.0,
     last_cleanup: Optional[Dict[str, Any]] = None,
+    recovery: Optional[Dict[str, Any]] = None,
+    sensors_enabled: bool = False,
+    sensor_problems: Optional[List[str]] = None,
     now: Optional[float] = None,
     now_dt: Optional[datetime] = None,
 ) -> Dict[str, Any]:
@@ -81,7 +84,11 @@ def build_pc_status(
         },
     }
     status = build_system_status(
-        sources={"health": health, "analytics": read_json_file(Path(status_dir) / "analytics.json")},
+        sources={
+            "health": health,
+            "analytics": read_json_file(Path(status_dir) / "analytics.json"),
+            "sensors": read_json_file(Path(status_dir) / "sensors.json") if sensors_enabled else None,
+        },
         services=None,
         now_dt=now_dt,
         device_id=device_id,
@@ -90,5 +97,16 @@ def build_pc_status(
     status["profile"] = "pc"
     for name in UNUSED_COMPONENTS:
         status["components"][name] = {"status": "disabled"}
-    status["sources"] = {k: v for k, v in status["sources"].items() if k in ("health", "analytics")}
+    shown = {"health", "analytics"}
+    if sensors_enabled:
+        shown.add("sensors")
+        if sensor_problems:
+            status["components"]["sensors"].update(status="error", reason=", ".join(sensor_problems))
+    else:
+        status["components"]["sensors"] = {"status": "disabled"}
+    status["sources"] = {k: v for k, v in status["sources"].items() if k in shown}
+    if recovery is not None:
+        status["components"]["ai_engine"]["recovery"] = recovery
+        if recovery.get("limited"):
+            status["warnings"].append("ai_restart_limited")
     return status

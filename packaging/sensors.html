@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>센서 관리</title>
+<style>
+  body { background:#0f172a; color:#e2e8f0; font:14px "Segoe UI","Malgun Gothic",sans-serif; margin:20px; line-height:1.6; }
+  h2 { font-size:16px; margin:0 0 8px; }
+  section { background:#1e293b; border:1px solid #334155; border-radius:10px; padding:14px 16px; margin-bottom:14px; }
+  p { margin:6px 0; color:#94a3b8; }
+  input { background:#0f172a; color:#e2e8f0; border:1px solid #475569; border-radius:6px; padding:7px 9px; font:inherit; width:220px; }
+  button { background:#0369a1; color:#fff; border:0; border-radius:6px; padding:8px 14px; font:inherit; cursor:pointer; }
+  button.plain { background:#334155; padding:4px 10px; }
+  button:disabled { opacity:.5; cursor:default; }
+  code { color:#7dd3fc; word-break:break-all; user-select:all; }
+  li { display:flex; justify-content:space-between; align-items:center; padding:4px 0; }
+  ul { list-style:none; margin:0; padding:0; }
+  .err { color:#fca5a5; } .box { border-left:3px solid #4ade80; padding-left:10px; margin-top:10px; }
+</style></head><body>
+<section>
+  <h2>센서 없이 시험하기</h2>
+  <p>가짜 온도 센서 <code>test-sensor</code>가 24°C, 43°C, 24°C를 차례로 보냅니다. 대시보드에 센서 알림과 해제가 나오면 정상입니다. 약 7초 걸립니다.</p>
+  <button id="test">시험값 보내기</button> <span id="testMsg"></span>
+</section>
+<section>
+  <h2>센서 등록</h2>
+  <p>같은 네트워크의 센서를 연결하려면 이름을 등록하세요. 처음 등록할 때 Windows 방화벽이 물으면 집이나 회사처럼 믿을 수 있는 네트워크에서만 허용하세요.</p>
+  <input id="name" maxlength="32" placeholder="예: room-1"> <button id="add">등록</button>
+  <div id="addMsg"></div>
+</section>
+<section>
+  <h2>등록된 센서</h2>
+  <ul id="list"></ul>
+  <p id="state"></p>
+</section>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const api = () => window.pywebview.api;
+  function line(parent, label, value) {
+    const p = document.createElement("p");
+    p.append(label + ": ");
+    const c = document.createElement("code");
+    c.textContent = value;
+    p.append(c);
+    parent.append(p);
+  }
+  function message(node, text, isError) {
+    node.replaceChildren();
+    node.textContent = text;
+    node.className = isError ? "err" : "";
+  }
+  async function refresh() {
+    const s = await api().info();
+    $("list").replaceChildren();
+    if (!s.ready) { message($("state"), "센서 기능이 꺼져 있거나 준비 중입니다. 계속 이렇게 나오면 설정 파일의 sensors.enabled를 true로 바꾸고 다시 실행하세요."); return s; }
+    for (const name of s.sensors) {
+      const li = document.createElement("li");
+      const label = document.createElement("span");
+      label.textContent = name;
+      const del = document.createElement("button");
+      del.className = "plain";
+      del.textContent = "등록 해제";
+      del.onclick = async () => { const r = await api().remove(name); if (r.error) message($("addMsg"), r.error, true); refresh(); };
+      li.append(label, del);
+      $("list").append(li);
+    }
+    if (s.problems.length) message($("state"), s.problems.join(", "), true);
+    else message($("state"), s.sensors.length ? "다른 기기의 연결을 받는 중입니다." : "등록된 센서가 없어 다른 기기의 연결은 받지 않습니다.");
+    return s;
+  }
+  $("add").onclick = async () => {
+    const name = $("name").value.trim();
+    const r = await api().add(name);
+    if (r.error) { message($("addMsg"), r.error, true); return; }
+    $("name").value = "";
+    const s = await refresh();
+    const box = $("addMsg");
+    message(box, "");
+    box.className = "box";
+    line(box, "주소", s.addresses.join(" 또는 ") || "이 PC의 IP 주소");
+    line(box, "포트", String(s.lan_port));
+    line(box, "사용자 이름", name);
+    line(box, "비밀번호", r.password);
+    line(box, "MQTT 토픽", "edgesentinel/sensor/" + name + "/data");
+    line(box, "보낼 내용", JSON.stringify({ schema_version: 1, sensor_id: name, type: "temperature", value: 24.5, unit: "C" }));
+    const p = document.createElement("p");
+    p.textContent = "비밀번호는 지금만 볼 수 있습니다. 잊었으면 같은 이름으로 다시 등록하세요.";
+    box.append(p);
+  };
+  $("test").onclick = async () => {
+    $("test").disabled = true;
+    message($("testMsg"), "보내는 중...");
+    const r = await api().test();
+    message($("testMsg"), r.error || "보냈습니다. 대시보드를 확인하세요.", !!r.error);
+    $("test").disabled = false;
+  };
+  window.addEventListener("pywebviewready", refresh);
+</script>
+</body></html>

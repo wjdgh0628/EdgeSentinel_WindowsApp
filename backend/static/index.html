@@ -324,7 +324,8 @@
   .line-hover { font-size: 0.82rem; color: #38bdf8; min-height: 1.2em; }
   /* PC version: parts that need the edge device are not running, so do not show them. */
   body.pc-profile .device-only { display: none; }
-  body.pc-profile .grid-main { grid-template-columns: 1fr; }
+  body.no-sensors .sensor-only { display: none; }
+  body.no-sensors .grid-main { grid-template-columns: 1fr; }
   @media (max-width: 1024px) {
     .analytics-grid { grid-template-columns: 1fr; }
   }
@@ -392,7 +393,7 @@
         <span>최근 이벤트</span>
         <span class="filters">
           <select id="typeFilter" aria-label="유형 필터"><option value="">전체 유형</option></select>
-          <select id="sourceFilter" class="device-only" aria-label="출처 필터">
+          <select id="sourceFilter" class="sensor-only" aria-label="출처 필터">
             <option value="">전체 출처</option>
             <option value="camera">카메라</option>
             <option value="sensor">센서</option>
@@ -414,7 +415,7 @@
       </div>
     </section>
 
-    <section class="device-only">
+    <section class="sensor-only">
       <h2><span>외부 센서</span></h2>
       <div id="sensorList" class="sensor-list"></div>
       <div class="chart-box">
@@ -578,6 +579,13 @@
     return reason || "-";
   }
 
+  function translateRecovery(reason) {
+    if (reason === "exited") return "꺼짐";
+    if (reason === "loop_stalled") return "멈춤";
+    if (reason === "inference_failing") return "분석 실패";
+    return reason || "-";
+  }
+
   function translateWarning(code, statusData) {
     const up = (statusData && statusData.components && statusData.components.uplink) || {};
     const sen = (statusData && statusData.components && statusData.components.sensors) || {};
@@ -593,6 +601,7 @@
     if (code === "sensor_queue_dropped") return "센서 큐 초과 유실 (" + (stats.queue_dropped ?? 0) + "건)";
     if (code === "spool_pending") return "DB 장애 스풀 대기 (" + (st.spool_count ?? 0) + "건)";
     if (code === "monitor_not_writing") return "모니터가 상태 파일을 갱신하지 않음";
+    if (code === "ai_restart_limited") return "AI가 반복해서 멈춰 자동 재시작을 잠시 쉬는 중 (10분에 3번까지)";
     if (code.startsWith("source_stale:")) return "상태 파일 지연 (" + code.slice(13) + ")";
     if (code.startsWith("service_inactive:")) return "서비스 비활성 (" + code.slice(17) + ")";
     if (code.startsWith("sensor_alert_active:")) return "센서 임계 알림 중 (" + code.slice(20) + ")";
@@ -611,6 +620,9 @@
     const isPc = data.profile === "pc";
     document.body.classList.toggle("pc-profile", isPc);
     const c = data.components || {};
+    document.body.classList.toggle("no-sensors", isPc && !!c.sensors && c.sensors.status === "disabled");
+    const rec = c.ai_engine && c.ai_engine.recovery;
+    const recText = rec ? (rec.count > 0 ? " / 자동 복구 " + rec.count + "회 (" + translateRecovery(rec.last_reason) + ", " + fmtShortTime(rec.last_at) + ")" : " / 자동 복구 켜짐") : "";
     const svcUnits = (c.services && c.services.units) || {};
     const activeCnt = Object.values(svcUnits).filter((v) => v === "active").length;
     const totalCnt = Object.keys(svcUnits).length || 5;
@@ -619,7 +631,7 @@
       .join(", ");
 
     const items = [
-      { title: "AI 엔진", st: (c.ai_engine && c.ai_engine.status) || "unknown", body: "인스턴스: " + ((c.ai_engine && c.ai_engine.instance_id) || translateReason(c.ai_engine && c.ai_engine.reason)) },
+      { title: "AI 엔진", st: (c.ai_engine && c.ai_engine.status) || "unknown", body: "인스턴스: " + ((c.ai_engine && c.ai_engine.instance_id) || translateReason(c.ai_engine && c.ai_engine.reason)) + recText },
       { title: isPc ? "AI 연산 장치" : "NPU", st: (c.npu && c.npu.status) || "unknown", body: (c.npu && c.npu.detail) || translateReason(c.npu && c.npu.reason) },
       { title: "카메라", st: (c.camera && c.camera.status) || "unknown", body: (c.camera && c.camera.device ? (c.camera.device + " (프레임 " + (c.camera.frames_fresh ? "정상" : "지연") + ")") : translateReason(c.camera && c.camera.reason)) },
       { title: "로컬 MQTT", st: (c.mqtt && c.mqtt.status) || "unknown", body: "브로커 연결: " + (c.mqtt && c.mqtt.broker_connected === true ? "연결됨" : (c.mqtt && c.mqtt.broker_connected === false ? "끊김" : "-")) },
@@ -1143,10 +1155,10 @@
       const sp1 = el("span");
       sp1.appendChild(document.createTextNode("오늘(" + (data.date || "-") + ") 클래스별 이벤트: "));
       sp1.appendChild(el("strong", "", clsStr));
-      const sp2 = el("span", "device-only");
+      const sp2 = el("span", "sensor-only");
       sp2.appendChild(document.createTextNode("센서 알림: "));
       sp2.appendChild(el("strong", "", String(data.sensor_alerts ?? 0)));
-      const sp3 = el("span", "device-only");
+      const sp3 = el("span", "sensor-only");
       sp3.appendChild(document.createTextNode("센서 측정값: "));
       sp3.appendChild(el("strong", "", String(data.readings_count ?? 0)));
       line.appendChild(sp1);

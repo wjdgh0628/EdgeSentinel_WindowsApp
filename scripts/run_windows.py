@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Run webcam, AI detection, and dashboard on a PC with one command (no NPU, sensors, or MQTT)."""
+"""Run webcam, AI detection, sensors, automatic recovery, and dashboard on a PC with one command."""
 
 import argparse
 import hashlib
 import logging
+import logging.handlers
 import os
 import subprocess
 import sys
@@ -26,7 +27,9 @@ if str(ROOT) not in sys.path:
 from backend.app import create_app, is_local_host
 from backend.settings import load_settings
 from database.event_repository import EventRepository
+from iot_gateway.pc_sensors import PcSensorService
 from iot_gateway.shm import write_json_atomic
+from recovery_manager.pc_supervisor import AiSupervisor
 from scripts.demo import DemoError, _NoServices, bind_port
 from system_monitor.config_check import validate_config
 from system_monitor.pc_status import build_pc_status
@@ -41,7 +44,7 @@ MODEL_SHA256 = "9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef
 STATUS_INTERVAL_SEC = 2.0
 CLEANUP_INTERVAL_SEC = 3600.0
 AI_STOP_TIMEOUT_SEC = 20.0
-RUN_FILES = ("heartbeat.json", "analytics.json", "system_status.json", "preview.jpg", "preview.viewer")
+RUN_FILES = ("heartbeat.json", "analytics.json", "system_status.json", "sensors.json", "preview.jpg", "preview.viewer")
 
 
 class LaunchError(Exception):
@@ -94,6 +97,24 @@ def clear_run_files(status_dir: Path) -> None:
             pass
 
 
+def setup_service_log() -> logging.Handler:
+    """Sensor and recovery messages go to logs/service.log; the console shows only warnings."""
+    path = DATA_ROOT / "logs" / "service.log"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handler = logging.handlers.RotatingFileHandler(path, maxBytes=2 * 1024 * 1024, backupCount=2, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+    for name in ("edgesentinel.sensors", "edgesentinel.recovery", "iot_gateway.sensors", "edgesentinel.gateway"):
+        logging.getLogger(name).setLevel(logging.INFO)
+        logging.getLogger(name).addHandler(handler)
+    return handler
+
+
+def remove_service_log(handler: logging.Handler) -> None:
+    for name in ("edgesentinel.sensors", "edgesentinel.recovery", "iot_gateway.sensors", "edgesentinel.gateway"):
+        logging.getLogger(name).removeHandler(handler)
+    handler.close()
+
+
 def start_ai(config_path: Path, err_file: Any) -> subprocess.Popen:
     env = dict(os.environ)
     # Webcam analysis stays on this PC: no usage reports, update checks, or automatic installs.
@@ -142,10 +163,12 @@ def run_cleanup(repo: EventRepository, cfg: Dict[str, Any]) -> Dict[str, Any]:
     cutoff = (now_dt - timedelta(days=ret["event_retention_days"])).isoformat(timespec="milliseconds")
     res = repo.delete_events_before(cutoff)
     extra = remove_snapshot_files(DATA_ROOT, res["snapshot_paths"])
+    readings_days = int((cfg.get("sensors") or {}).get("retention_days", 30))
+    readings = repo.delete_readings_before((now_dt - timedelta(days=readings_days)).isoformat(timespec="milliseconds"))
     return {
         "at": now_dt.isoformat(timespec="seconds"),
         "events_deleted": int(res["deleted"]),
-        "readings_deleted": 0,
+        "readings_deleted": int(readings),
         "snapshots_deleted": len(removed) + extra,
     }
 
@@ -154,8 +177,9 @@ def run(
     args: argparse.Namespace,
     on_ready: Optional[Callable[[str], Any]] = None,
     stop: Optional[threading.Event] = None,
+    on_sensors: Optional[Callable[[PcSensorService], Any]] = None,
 ) -> int:
-    """Run until ``stop`` is set, the AI ends, or Ctrl+C. ``on_ready(url)`` replaces opening a browser."""
+    """Run until ``stop`` is set or Ctrl+C. ``on_ready(url)`` replaces opening a browser."""
     stop = threading.Event() if stop is None else stop
     config_path = Path(args.config).resolve()
     cfg = load_config(config_path)
@@ -173,7 +197,9 @@ def run(
         settings = replace(settings, port=sock.getsockname()[1])
         url = f"http://127.0.0.1:{settings.port}/"
 
-    proc: Optional[subprocess.Popen] = None
+    supervisor: Optional[AiSupervisor] = None
+    sensors: Optional[PcSensorService] = None
+    service_log: Optional[logging.Handler] = None
     server: Optional[uvicorn.Server] = None
     thread: Optional[threading.Thread] = None
     err_path = DATA_ROOT / "logs" / "ai_stderr.log"
@@ -189,22 +215,43 @@ def run(
         repo = EventRepository(settings.db_path, busy_timeout_sec=settings.busy_timeout_sec)
         db_warn_mb = resolve_storage_retention(cfg.get("storage") or {})["db_warn_mb"]
 
-        def write_status(ai_alive: bool, last_cleanup: Optional[Dict[str, Any]]) -> None:
+        recovery_enabled = bool((cfg.get("recovery") or {}).get("enabled", True))
+        sen_cfg = cfg.get("sensors") or {}
+
+        def write_status(last_cleanup: Optional[Dict[str, Any]]) -> None:
             try:
                 write_json_atomic(
                     settings.shm_dir / "system_status.json",
                     build_pc_status(
-                        settings.shm_dir, settings.db_path, settings.device_id, camera_index, ai_alive,
+                        settings.shm_dir, settings.db_path, settings.device_id, camera_index, supervisor.alive,
                         db_warn_mb=db_warn_mb, last_cleanup=last_cleanup,
+                        recovery=supervisor.status() if recovery_enabled else None,
+                        sensors_enabled=sensors is not None,
+                        sensor_problems=sensors.problems() if sensors is not None else None,
                     ),
                 )
             except OSError as exc:
                 logging.warning("Failed to write status: %s", exc)
 
         err_path.parent.mkdir(parents=True, exist_ok=True)
-        with err_path.open("wb") as err_file:
-            proc = start_ai(config_path, err_file)
-        write_status(True, None)
+        err_path.write_bytes(b"")
+        service_log = setup_service_log()
+
+        def launch() -> subprocess.Popen:
+            with err_path.open("ab") as err_file:  # keep the output of the AI that just failed
+                return start_ai(config_path, err_file)
+
+        supervisor = AiSupervisor(launch, settings.shm_dir / "heartbeat.json")
+        supervisor.start()
+        if sen_cfg.get("enabled"):
+            sensors = PcSensorService(
+                EventRepository(settings.db_path, busy_timeout_sec=settings.busy_timeout_sec),
+                sen_cfg, settings.shm_dir, DATA_ROOT / "data" / "sensor_users.json",
+            )
+            sensors.start()
+            if on_sensors is not None:
+                on_sensors(sensors)
+        write_status(None)
 
         server = uvicorn.Server(
             uvicorn.Config(
@@ -232,10 +279,14 @@ def run(
         next_cleanup = 0.0
         last_cleanup: Optional[Dict[str, Any]] = None
         while thread.is_alive():
-            if proc.poll() is not None:
-                write_status(False, last_cleanup)
+            if recovery_enabled:
+                reason = supervisor.step()
+                if reason is not None:
+                    print(f"AI를 자동으로 다시 시작했습니다({reason}).", flush=True)
+            elif not supervisor.alive:
+                write_status(last_cleanup)
                 print(
-                    f"AI가 멈췄습니다(종료 코드 {proc.returncode}). "
+                    f"AI가 멈췄습니다(종료 코드 {supervisor.proc.returncode}). "
                     f"원인은 {DATA_ROOT / 'logs' / 'edgesentinel.log'} 와 {err_path} 에 있습니다.",
                     file=sys.stderr,
                 )
@@ -243,7 +294,7 @@ def run(
             if time.monotonic() >= next_cleanup:
                 last_cleanup = run_cleanup(repo, cfg)
                 next_cleanup = time.monotonic() + CLEANUP_INTERVAL_SEC
-            write_status(True, last_cleanup)
+            write_status(last_cleanup)
             if args.duration > 0 and time.monotonic() - started >= args.duration:
                 return 0
             if stop.wait(STATUS_INTERVAL_SEC):
@@ -251,20 +302,24 @@ def run(
         print("대시보드가 예기치 않게 멈췄습니다.", file=sys.stderr)
         return 1
     finally:
-        if proc is not None:
+        if supervisor is not None and supervisor.proc is not None:
             print("웹캠과 AI를 끄는 중...", flush=True)
-            stop_ai(proc)
+            stop_ai(supervisor.proc)
+        if sensors is not None:
+            sensors.close()
         if server is not None:
             server.should_exit = True
         if thread is not None:
             thread.join(timeout=5.0)
         sock.close()
-        if proc is not None:
+        if supervisor is not None:
             clear_run_files(settings.shm_dir)
+        if service_log is not None:
+            remove_service_log(service_log)
 
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="EdgeSentinel for PC: webcam, AI detection, dashboard")
+    p = argparse.ArgumentParser(description="EdgeSentinel for PC: webcam, AI detection, sensors, dashboard")
     p.add_argument("--config", default=str(DEFAULT_CONFIG), help="YAML config (default: config/windows.yaml)")
     p.add_argument("--port", type=int, default=None, help="Dashboard port on 127.0.0.1 (default: backend.port)")
     p.add_argument("--no-browser", action="store_true", help="Do not open the dashboard in the browser")
