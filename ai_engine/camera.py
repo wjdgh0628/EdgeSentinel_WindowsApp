@@ -41,6 +41,7 @@ class CameraManager:
         reconnect_interval_sec: float = 3.0,
         max_consecutive_failures: int = 10,
         api: str = "v4l2",
+        flip_horizontal: bool = False,
     ) -> None:
         self.device_index = int(device_index)
         self.api = str(api).lower()
@@ -51,6 +52,7 @@ class CameraManager:
         self.height = int(height)
         self.fourcc = str(fourcc)
         self.fps = int(fps)
+        self.flip_horizontal = bool(flip_horizontal)
         self.reconnect_interval_sec = float(reconnect_interval_sec)
         self.max_consecutive_failures = int(max_consecutive_failures)
 
@@ -128,7 +130,7 @@ class CameraManager:
         if ret and frame is not None and frame.size > 0:
             self._consecutive_failures = 0
             self.last_frame_timestamp = datetime.now(KST).isoformat(timespec="seconds")
-            return True, frame
+            return True, (cv2.flip(frame, 1) if self.flip_horizontal else frame)
 
         self._consecutive_failures += 1
         self.frame_read_failures += 1

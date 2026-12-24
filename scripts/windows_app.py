@@ -24,6 +24,7 @@ TITLE = "EdgeSentinel"
 # Settings files shipped with earlier versions. An unedited copy is replaced by the new one.
 OLD_SETTINGS_SHA256 = frozenset({
     "f0c154bcaccaf19c5b0cd3290147109f927ef4fe7f26fb4312fcbba50ca4927f",  # first app version, without sensors
+    "4df92f005f7788218804a4b83a61b5559b5b7bea7e3c1f44af2cdc33b1fc5e82",  # before camera.flip_horizontal
 })
 MUTEX_NAME = "Local\\EdgeSentinelDesktopApp"
 ERROR_ALREADY_EXISTS = 183

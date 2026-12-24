@@ -317,6 +317,7 @@ def main() -> int:
         reconnect_interval_sec=cam_cfg.get("reconnect_interval_sec", 3.0),
         max_consecutive_failures=cam_cfg.get("max_consecutive_failures", 10),
         api=cam_cfg.get("api", "v4l2"),
+        flip_horizontal=cam_cfg.get("flip_horizontal", False),
     )
     be_cfg = cfg.get("backend") if isinstance(cfg.get("backend"), dict) else {}
     status_dir = resolve_project_path(be_cfg.get("shm_dir", "/dev/shm/edgesentinel"))

@@ -86,6 +86,7 @@ AI가 꺼지면 5초 뒤에, 30초 넘게 멈추거나 추론에 계속 실패�
 | --- | --- |
 | 다른 웹캠 사용 | `camera.device_index`를 1, 2로 |
 | 웹캠이 열리지 않음 | `camera.api`를 `"msmf"`로. Windows 설정의 카메라 권한과 다른 앱의 카메라 사용도 확인 |
+| 화면 좌우가 뒤집힘(글자가 거꾸로 보임) | `camera.flip_horizontal`을 `true`와 `false` 중 반대 값으로 |
 | 구역과 선 위치 | `analytics.zones`, `analytics.lines` ([설명](docs/analytics.md)) |
 | 더 확실한 것만 감지 | `events.class_thresholds`를 높게 |
 

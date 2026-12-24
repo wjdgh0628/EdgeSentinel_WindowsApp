@@ -36,6 +36,8 @@ def validate_config(cfg: Any) -> List[str]:
     cam_api = cam_cfg.get("api", "v4l2")
     if cam_api not in ("v4l2", "dshow", "msmf"):
         errors.append(f"camera.api invalid: {cam_api!r} (allowed: 'v4l2', 'dshow', 'msmf')")
+    if not isinstance(cam_cfg.get("flip_horizontal", False), bool):
+        errors.append("camera.flip_horizontal must be true or false")
 
     # 2. Ports
     for section in ("mqtt", "uplink", "backend"):

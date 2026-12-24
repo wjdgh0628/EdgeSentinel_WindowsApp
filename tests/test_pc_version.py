@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import cv2
+import numpy as np
 
 from ai_engine.camera import CameraManager
 from ai_engine import main as ai_main
@@ -43,6 +44,17 @@ class CameraApiTests(unittest.TestCase):
     def test_windows_apis(self):
         self.assertEqual(self._opened_with(api="dshow"), (1, cv2.CAP_DSHOW))
         self.assertEqual(self._opened_with(api="MSMF"), (1, cv2.CAP_MSMF))
+
+    def test_flip_only_when_set(self):
+        frame = np.zeros((2, 4, 3), np.uint8)
+        frame[:, 0] = 255
+        for flip, column in ((False, 0), (True, 3)):
+            with mock.patch("ai_engine.camera.cv2.VideoCapture") as cap:
+                cap.return_value.get.return_value = 30.0
+                cap.return_value.read.return_value = (True, frame)
+                ok, out = CameraManager(flip_horizontal=flip).read_frame()
+            self.assertTrue(ok)
+            self.assertEqual(int(out[0, :, 0].argmax()), column)
 
     def test_unknown_api_rejected(self):
         with self.assertRaises(ValueError):

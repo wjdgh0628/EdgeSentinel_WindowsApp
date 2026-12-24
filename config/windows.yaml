@@ -5,6 +5,7 @@ device_id: "windows-pc"
 camera:
   id: "webcam"
   api: "dshow"          # 웹캠이 열리지 않으면 "msmf"로 바꿔 보세요
+  flip_horizontal: true # 거울처럼 나오는 웹캠의 좌우를 바로잡습니다. 글자가 거꾸로 보이면 값을 반대로 바꾸세요
   device_index: 0       # 웹캠이 여러 대면 1, 2, ...
   width: 1280
   height: 720
