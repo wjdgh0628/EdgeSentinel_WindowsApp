@@ -28,6 +28,7 @@ def build_pc_status(
     recovery: Optional[Dict[str, Any]] = None,
     sensors_enabled: bool = False,
     sensor_problems: Optional[List[str]] = None,
+    hardware: Optional[Dict[str, Any]] = None,
     now: Optional[float] = None,
     now_dt: Optional[datetime] = None,
 ) -> Dict[str, Any]:
@@ -105,6 +106,8 @@ def build_pc_status(
     else:
         status["components"]["sensors"] = {"status": "disabled"}
     status["sources"] = {k: v for k, v in status["sources"].items() if k in shown}
+    if hardware is not None:
+        status["hardware"] = hardware
     if recovery is not None:
         status["components"]["ai_engine"]["recovery"] = recovery
         if recovery.get("limited"):

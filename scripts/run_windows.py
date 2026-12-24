@@ -32,6 +32,7 @@ from iot_gateway.shm import write_json_atomic
 from recovery_manager.pc_supervisor import AiSupervisor
 from scripts.demo import DemoError, _NoServices, bind_port
 from system_monitor.config_check import validate_config
+from system_monitor.pc_hardware import PcHardware, open_hardware
 from system_monitor.pc_status import build_pc_status
 from system_monitor.retention import cleanup_snapshots, remove_snapshot_files, resolve_storage_retention
 
@@ -200,6 +201,7 @@ def run(
     supervisor: Optional[AiSupervisor] = None
     sensors: Optional[PcSensorService] = None
     service_log: Optional[logging.Handler] = None
+    hardware: Optional[PcHardware] = None
     server: Optional[uvicorn.Server] = None
     thread: Optional[threading.Thread] = None
     err_path = DATA_ROOT / "logs" / "ai_stderr.log"
@@ -228,6 +230,7 @@ def run(
                         recovery=supervisor.status() if recovery_enabled else None,
                         sensors_enabled=sensors is not None,
                         sensor_problems=sensors.problems() if sensors is not None else None,
+                        hardware=hardware.read() if hardware is not None else None,
                     ),
                 )
             except OSError as exc:
@@ -251,6 +254,7 @@ def run(
             sensors.start()
             if on_sensors is not None:
                 on_sensors(sensors)
+        hardware = open_hardware()
         write_status(None)
 
         server = uvicorn.Server(
@@ -314,6 +318,8 @@ def run(
         sock.close()
         if supervisor is not None:
             clear_run_files(settings.shm_dir)
+        if hardware is not None:
+            hardware.close()
         if service_log is not None:
             remove_service_log(service_log)
 

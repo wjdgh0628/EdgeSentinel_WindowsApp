@@ -101,6 +101,15 @@
     border-radius: 999px;
   }
   .card-body { font-size: 0.88rem; color: var(--text); word-break: break-word; }
+  .hw-card { display: none; margin-bottom: 12px; }
+  .hw-card.show { display: block; }
+  .hw-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  @media (min-width: 800px) { .hw-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
+  .hw-label { font-size: 0.8rem; color: var(--muted); font-weight: 600; }
+  .hw-value { font-size: 1.35rem; font-weight: 700; margin: 2px 0 6px; }
+  .hw-bar { height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; }
+  .hw-fill { height: 100%; border-radius: 3px; background: var(--ok); }
+  .hw-sub { font-size: 0.75rem; color: var(--muted); margin-top: 6px; word-break: break-word; }
   .warnings-bar {
     display: none;
     background: rgba(245, 158, 11, 0.15);
@@ -353,6 +362,10 @@
   </header>
 
   <div id="statusCards" class="cards"></div>
+  <div id="hardwareCard" class="card hw-card">
+    <div class="card-head"><span class="card-title">내 PC</span></div>
+    <div id="hardwareGrid" class="hw-grid"></div>
+  </div>
   <div id="warningsBar" class="warnings-bar"></div>
   <div id="statsLine" class="stats-line">오늘 통계 불러오는 중...</div>
 
@@ -618,6 +631,7 @@
     document.getElementById("lastUpdate").textContent = "마지막 갱신: " + fmtShortTime(data.timestamp);
 
     const isPc = data.profile === "pc";
+    renderHardware(data.hardware);
     document.body.classList.toggle("pc-profile", isPc);
     const c = data.components || {};
     document.body.classList.toggle("no-sensors", isPc && !!c.sensors && c.sensors.status === "disabled");
@@ -959,6 +973,42 @@
     } catch (_) {
       clearChildren(snapArea);
       snapArea.appendChild(el("div", "snap-empty", "상세 정보를 불러오지 못했습니다."));
+    }
+  }
+
+  function renderHardware(hw) {
+    document.getElementById("hardwareCard").classList.toggle("show", !!hw);
+    if (!hw) return;
+    const grid = document.getElementById("hardwareGrid");
+    clearChildren(grid);
+    // fill: 0-100 for the bar; warn/err: where the bar turns orange and red (only where high is a problem)
+    const add = (label, value, fill, sub, warn, err) => {
+      const box = el("div", "");
+      box.appendChild(el("div", "hw-label", label));
+      box.appendChild(el("div", "hw-value", value));
+      const bar = el("div", "hw-bar");
+      const inner = el("div", "hw-fill");
+      inner.style.width = Math.max(0, Math.min(100, fill || 0)) + "%";
+      if (err != null && fill >= err) inner.style.background = "var(--err)";
+      else if (warn != null && fill >= warn) inner.style.background = "var(--warn)";
+      bar.appendChild(inner);
+      box.appendChild(bar);
+      box.appendChild(el("div", "hw-sub", sub));
+      grid.appendChild(box);
+    };
+    const pct = (v) => (v == null ? "-" : Math.round(v) + "%");
+    const t = hw.temperature_c;
+    add("온도", t == null ? "-" : Math.round(t) + "°C", t, t == null ? "이 PC는 온도를 제공하지 않음" : "시스템 온도 센서(ACPI)", 80, 95);
+    for (const [key, label] of [["cpu", "CPU"], ["gpu", "GPU"], ["npu", "NPU"]]) {
+      const d = hw[key] || {};
+      add(label, pct(d.percent), d.percent, d.name || (key === "npu" ? "NPU 없음" : "정보 없음"));
+    }
+    const ram = hw.ram || {};
+    add("RAM", pct(ram.percent), ram.percent, ram.total_gb ? ram.used_gb + " / " + ram.total_gb + " GB" : "정보 없음", 85, 95);
+    const disks = hw.disks || [];
+    for (const d of disks) {
+      add((d.ssd ? "SSD" : "디스크") + (disks.length > 1 ? " " + d.drives.join(" ") : ""), pct(d.used_percent), d.used_percent,
+        d.used_gb + " / " + d.total_gb + " GB 사용 · 활동 " + pct(d.active_percent), 85, 95);
     }
   }
 
@@ -1519,7 +1569,8 @@
 
   function startPollers() {
     stopPollers();
-    state.timers.status = setInterval(() => { if (!document.hidden) pollStatus(); }, 5000);
+    state.timers.status = setInterval(() => { if (!document.hidden && !document.body.classList.contains("pc-profile")) pollStatus(); }, 5000);
+    state.timers.pcStatus = setInterval(() => { if (!document.hidden && document.body.classList.contains("pc-profile")) pollStatus(); }, 2000);
     state.timers.events = setInterval(() => { if (!document.hidden) pollEvents(false); }, 5000);
     state.timers.sensors = setInterval(() => { if (!document.hidden) pollSensors(); }, 5000);
     state.timers.chart = setInterval(() => { if (!document.hidden) pollChart(); }, 30000);

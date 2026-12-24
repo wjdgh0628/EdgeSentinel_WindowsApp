@@ -47,6 +47,15 @@ Python 3.12 이상이 있는 Windows PC에서 `build_app.bat`을 실행합니다
 | 구역 진입·체류, 선 통과 집계 | Windows 시작 때 자동 실행 |
 | 이벤트와 사진 저장, 대시보드 | GPU·NPU 가속, 설치 프로그램 |
 | 센서 값 수집과 임계값 알림, AI 자동 복구 | 앱 자체가 꺼졌을 때 다시 켜기 |
+| PC 온도와 CPU, GPU, NPU, RAM, SSD 사용량 | CPU 코어별 온도, 팬 속도 |
+
+## PC 상태 보기
+
+대시보드의 **내 PC** 칸이 2초마다 바뀝니다. 관리자 권한이나 다른 프로그램은 필요 없습니다.
+
+- 사용량은 이 PC 전체의 값입니다. EdgeSentinel의 AI는 CPU로 동작하므로, GPU와 NPU 값은 다른 프로그램과 Windows가 쓰는 양입니다.
+- 온도는 Windows가 알려 주는 시스템 온도 센서(ACPI) 값입니다. CPU 코어 온도와 다를 수 있고, 온도를 제공하지 않는 PC에서는 `-`로 나옵니다.
+- SSD의 큰 숫자는 저장 공간 사용률이고, **활동**은 읽고 쓰느라 바쁜 시간의 비율입니다.
 
 ## 센서 연결
 
@@ -97,7 +106,7 @@ AI가 꺼지면 5초 뒤에, 30초 넘게 멈추거나 추론에 계속 실패�
 ## 개발
 
 ```powershell
-.venv\Scripts\python -m unittest tests/test_pc_version.py tests/test_pc_sensors.py tests/test_pc_recovery.py
+.venv\Scripts\python -m unittest tests/test_pc_version.py tests/test_pc_sensors.py tests/test_pc_recovery.py tests/test_pc_hardware.py
 ```
 
 `docs` 폴더와 나머지 테스트는 Orange Pi 버전에서 그대로 가져왔습니다. 전체 테스트는 Linux에서 실행합니다. 일부가 POSIX 신호와 bash를 사용해 Windows에서는 실패합니다.
